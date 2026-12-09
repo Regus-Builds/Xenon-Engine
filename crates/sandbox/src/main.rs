@@ -1,49 +1,172 @@
-use std::time::Instant;
-use xenon::camera::Camera;
-use xenon::math::*;
-use xenon::render::{Frame, Gpu, Renderer, RendererConfig, Environment};
-use xenon::world::{Terrain, TerrainConfig, WorldConfig, WorldGen};
+//! Xenon sandbox: walk a low-poly character around a procedurally
+//! generated world.
+//!
+//! Run `sandbox --help` for the options.
+
+mod game;
+mod hud;
+
+use game::{Options, Sandbox};
+use xenon::app::{run, AppConfig, Headless};
+
+const HELP: &str = "\
+Xenon sandbox
+
+USAGE:
+    sandbox [OPTIONS]
+
+WORLD:
+    --seed <N>            World seed (default 1)
+    --size <SIZE>         small | medium | large | huge, or a number of
+                          chunks per side (a chunk is 32 tiles; default medium)
+    --view <TILES>        View distance in tiles (default 400)
+    --time <HOURS>        Starting time of day, 0-24 (default 10)
+    --npcs <N>            Number of wandering villagers (default 24)
+
+WINDOW:
+    --width <PX>          Window width (default 1280)
+    --height <PX>         Window height (default 720)
+    --no-vsync            Do not wait for the display refresh
+    --msaa <1|4>          Anti-aliasing samples (default 4)
+
+AUTOMATION:
+    --benchmark <SECS>    Run around on autopilot for a while, print timing
+                          statistics and exit
+    --headless            Do not open a window; simulate, write a screenshot
+                          and exit (works without a GPU via software rendering)
+    --frames <N>          Frames to simulate when headless (default 90)
+    --screenshot <PATH>   Where the headless screenshot goes (default
+                          xenon-sandbox.png)
+    --camera <YAW,PITCH,DIST>
+                          Starting camera orbit, angles in degrees
+
+CONTROLS:
+    Left click            Walk to a tile (hold Shift to run there)
+    W A S D               Walk relative to the camera
+    R                     Toggle running
+    Right/middle drag     Orbit the camera        Arrow keys also orbit
+    Scroll wheel          Zoom                    Page Up/Down also zoom
+    Space                 Wave
+    M                     World map               N  Toggle minimap
+    [ and ]               Turn the clock back / forward an hour
+    T                     Fast-forward time       P  Pause time
+    F1                    Help                    F3 Debug statistics
+    F12                   Save a screenshot       Esc Quit
+";
+
+fn parse_args() -> Result<(Options, AppConfig), String> {
+    let mut opts = Options::default();
+    let mut app = AppConfig {
+        title: "Xenon sandbox".into(),
+        ..Default::default()
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
+        fn num<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {
+            v.parse().map_err(|_| format!("{name}: '{v}' is not a valid number"))
+        }
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                std::process::exit(0);
+            }
+            "--seed" => opts.seed = num("--seed", value("--seed")?)?,
+            "--size" => {
+                let v = value("--size")?;
+                opts.size_chunks = match v.as_str() {
+                    "small" => 32,
+                    "medium" => 128,
+                    "large" => 256,
+                    "huge" => 512,
+                    _ => num::<i32>("--size", v)?.clamp(4, 1024),
+                };
+            }
+            "--view" => opts.view_distance = num::<f32>("--view", value("--view")?)?.clamp(64.0, 2048.0),
+            "--time" => opts.start_hour = num("--time", value("--time")?)?,
+            "--npcs" => opts.npcs = num("--npcs", value("--npcs")?)?,
+            "--width" => app.width = num("--width", value("--width")?)?,
+            "--height" => app.height = num("--height", value("--height")?)?,
+            "--no-vsync" => app.vsync = false,
+            "--msaa" => app.renderer.msaa_samples = num("--msaa", value("--msaa")?)?,
+            "--benchmark" => {
+                opts.benchmark = Some(num("--benchmark", value("--benchmark")?)?);
+                app.vsync = false;
+            }
+            "--headless" => opts.headless = true,
+            "--frames" => opts.frames = num("--frames", value("--frames")?)?,
+            "--screenshot" => opts.screenshot = value("--screenshot")?,
+            "--camera" => {
+                let v = value("--camera")?;
+                let parts: Vec<f32> = v
+                    .split(',')
+                    .map(|p| p.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--camera: '{v}' is not YAW,PITCH,DIST"))?;
+                if parts.len() != 3 {
+                    return Err(format!("--camera: '{v}' is not YAW,PITCH,DIST"));
+                }
+                opts.camera = Some((parts[0].to_radians(), parts[1].to_radians(), parts[2]));
+            }
+            other => return Err(format!("unknown option '{other}' (try --help)")),
+        }
+    }
+    Ok((opts, app))
+}
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let args: Vec<String> = std::env::args().collect();
-    let seed: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
-    let size: i32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(128);
-    let out = args.get(3).cloned().unwrap_or_else(|| "shot.png".into());
-    let radius: i32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(6);
-    let hour: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(14.0);
-    let yaw: f32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.6);
-    let dist: f32 = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(28.0);
-    let pitch: f32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+    let (opts, app) = match parse_args() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(2);
+        }
+    };
 
-    let gen = WorldGen::new(WorldConfig::new(seed, size));
-    let spawn = gen.find_spawn();
-    let gpu = Gpu::headless().expect("gpu");
-    println!("adapter: {}", gpu.adapter_summary());
-    let (w, h) = (1280u32, 720u32);
-    let mut r = Renderer::new(gpu, wgpu_format(), w, h, RendererConfig::default());
-    let target = r.create_offscreen_target(w, h);
-    let mut frame = Frame::default();
-
-    let focus = vec3(spawn.x as f32 + 0.5, gen.height(spawn.x as f32 + 0.5, spawn.y as f32 + 0.5), spawn.y as f32 + 0.5);
-    let gen = std::sync::Arc::new(gen);
-    let mut terrain = Terrain::new(gen.clone(), TerrainConfig { view_distance: radius as f32 * 32.0, ..Default::default() });
-    let t = Instant::now();
-    let ok = terrain.load_blocking(&mut r, focus, std::time::Duration::from_secs(120));
-    println!("terrain: {:?} settled={ok} {:?}", t.elapsed(), terrain.stats());
-    let eye = focus + vec3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()) * dist;
-    frame.camera = Camera::look_at(eye, focus + Vec3::Y * 1.3, 50f32.to_radians(), w as f32 / h as f32);
-    frame.env = Environment::at_time(hour);
-    frame.focus = focus;
-    frame.time = 1.0;
-    terrain.collect(&mut frame);
-    frame.ui.screen = vec2(w as f32, h as f32);
-    frame.ui.text_shadowed(12.0, 12.0, &format!("Xenon  seed {seed}  spawn {},{}  {:.0}h", spawn.x, spawn.y, hour), 2.0, xenon::color::Color::WHITE);
-    let t = Instant::now();
-    r.render(target.view(), &frame);
-    let px = r.read_target(&target);
-    println!("render+readback: {:?}  stats {:?}", t.elapsed(), r.stats());
-    xenon::image::save_png(&out, w, h, &px).unwrap();
+    let result = if opts.headless {
+        run_headless(opts, app)
+    } else {
+        run(app, move |engine| Sandbox::new(engine, opts))
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
 }
 
-fn wgpu_format() -> xenon::render::TargetFormat { xenon::render::TargetFormat::Rgba8UnormSrgb }
+fn run_headless(opts: Options, app: AppConfig) -> Result<(), xenon::app::AppError> {
+    let frames = opts.frames;
+    let path = opts.screenshot.clone();
+    let benchmark = opts.benchmark;
+    let start = std::time::Instant::now();
+    let mut headless = Headless::new(&app, move |engine| Sandbox::new(engine, opts))?;
+    println!("start-up: {:.2?}", start.elapsed());
+
+    let dt = 1.0 / 30.0;
+    if let Some(seconds) = benchmark {
+        // Draw every frame, as a window would.
+        let mut frames_drawn = 0u32;
+        let begin = std::time::Instant::now();
+        while begin.elapsed().as_secs_f32() < seconds && !headless.engine.quit_requested() {
+            headless.update(dt);
+            headless.render();
+            frames_drawn += 1;
+        }
+        let secs = begin.elapsed().as_secs_f32();
+        println!(
+            "headless benchmark: {frames_drawn} frames in {secs:.1}s = {:.1} fps",
+            frames_drawn as f32 / secs
+        );
+        headless.game.print_report(&headless.engine);
+    } else {
+        let begin = std::time::Instant::now();
+        headless.run(frames, dt);
+        println!("simulated {frames} frames in {:.2?}", begin.elapsed());
+    }
+    let begin = std::time::Instant::now();
+    headless.screenshot(&path)?;
+    println!("rendered {path} in {:.2?}", begin.elapsed());
+    println!("{}", headless.game.status_line(&headless.engine));
+    Ok(())
+}
