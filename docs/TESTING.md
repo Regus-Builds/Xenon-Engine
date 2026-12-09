@@ -1,0 +1,177 @@
+# Testing Xenon on your own hardware
+
+Nothing in this repository runs in CI - there are no workflow files, by
+design. Everything below runs locally. The whole checklist takes about ten
+minutes, most of it the first compile.
+
+## 0. Prerequisites
+
+- Rust 1.87 or newer: `rustup update stable` (check with `rustc --version`).
+- A graphics driver wgpu can use: Vulkan, Metal or DirectX 12 (OpenGL works
+  as a fallback).
+- Linux only: if the build or the window fails for want of system
+  libraries, install the usual desktop set, for example on Debian/Ubuntu
+  `sudo apt install libxkbcommon-x11-0 libwayland-client0 libvulkan1`.
+
+## 1. Automated tests
+
+```sh
+cargo test --workspace
+```
+
+Expected: every suite reports `ok` with zero failures. At the time of
+writing that is:
+
+| Suite | Tests | Needs a GPU? |
+|---|---|---|
+| `xenon` unit tests | 87 | no |
+| `tests/world_features.rs` | 5 | no |
+| `tests/gpu_smoke.rs` | 6 | yes (see below) |
+| doc tests | 2 | no |
+
+The GPU smoke tests render off-screen and check the pixels: pipelines
+build, a mesh appears over the sky, the ocean renders, a skinned character
+renders and animates, terrain streams and answers queries, and a headless
+game walks a character to a goal.
+
+If no graphics adapter can be found those six tests print `SKIPPED` and
+pass, so that the suite stays usable on bare machines. To make sure they
+really ran on your GPU, turn a missing adapter into a failure and show
+their output:
+
+```sh
+XENON_REQUIRE_GPU=1 cargo test -p xenon --test gpu_smoke -- --nocapture
+```
+
+Each test prints the adapter it used, e.g. `using NVIDIA GeForce RTX 3070
+(Vulkan)`. If it names `llvmpipe`, `lavapipe`, `SwiftShader` or `Microsoft
+Basic Render Driver` you are on a software renderer and the real GPU driver
+is not being picked up.
+
+Optional extras:
+
+```sh
+cargo test --workspace --release     # same tests, optimised build
+cargo clippy --workspace --all-targets   # should print no warnings
+cargo doc -p xenon --no-deps             # API docs build cleanly
+```
+
+## 2. Run the sandbox
+
+```sh
+cargo run --release --bin sandbox
+```
+
+Use a release build for judging performance; debug builds are several
+times slower. What you should see and can try:
+
+- [ ] A window opens within a few seconds, in a village square: houses, a
+      well, lamp posts, villagers with names over their heads, a minimap
+      top-right, a status line top-left.
+- [ ] **Left click** on the ground: a yellow ring marks the tile and the
+      character walks there, around obstacles, with a walking animation.
+      Shift-click (or `R`) runs.
+- [ ] Click somewhere unreachable (deep water, a cliff): the character goes
+      as near as it can.
+- [ ] **W A S D** walks relative to the camera.
+- [ ] **Right-drag** orbits, the **wheel** zooms; the camera does not dip
+      under hills.
+- [ ] Walk behind a tree or a house: a dithered window opens so you can
+      still see the character.
+- [ ] Click a villager: they turn, wave and greet you.
+- [ ] Click on the **minimap**: the character walks there.
+- [ ] **M** shows the world map with rivers, roads, villages and "You".
+- [ ] Follow the dirt road out of the village; it leads to the next one,
+      fording any river it meets (the ford is shallow enough to wade,
+      deeper water blocks you).
+- [ ] **T** fast-forwards the clock through sunset, night and sunrise;
+      shadows swing round and fade out at night.
+- [ ] **F3** shows statistics. While running across country, "missing"
+      chunks should stay near zero and there should be no visible holes;
+      distant mountains remain visible beyond the detailed area.
+- [ ] **F12** writes `xenon-screenshot-001.png` to the current directory.
+- [ ] Resize, minimise and restore the window: no crash, no stretching.
+- [ ] **Esc** quits cleanly.
+
+Try other worlds:
+
+```sh
+cargo run --release --bin sandbox -- --seed 7
+cargo run --release --bin sandbox -- --size small --seed 3
+cargo run --release --bin sandbox -- --size huge --seed 3 --view 600
+```
+
+`huge` is 16,384 x 16,384 tiles; start-up should still take only a second
+or two, and memory use should stay flat as you travel.
+
+## 3. Benchmark
+
+```sh
+cargo run --release --bin sandbox -- --benchmark 30
+cargo run --release --bin sandbox -- --benchmark 30 --size huge --view 700 --width 1920 --height 1080
+```
+
+The character runs around on autopilot for thirty seconds with vsync off,
+then the program prints a report and exits:
+
+```
+--- Xenon benchmark ---
+adapter      : ...
+resolution   : 1280x720
+frames       : ...
+average      : ... ms (... fps)
+median       : ... ms
+99th pct     : ... ms
+worst        : ... ms
+terrain      : ... chunks loaded, ... generated, ... ms per chunk (worker time)
+last frame   : ... draw calls, ... triangles, ... MB of meshes
+```
+
+Things worth noting down: the adapter line (is it your real GPU?), average
+and 99th-percentile frame time, and the worst frame (initial loading and
+the very first frame are not counted).
+
+For reference, the only machine this has run on so far is a 4-core cloud
+VM with **no GPU**, using Mesa's software rasteriser: about 5 fps at
+640x360. Any real GPU should be far beyond that; the numbers from your
+hardware are the first real ones.
+
+## 4. Headless mode
+
+Renders without opening a window - handy over SSH:
+
+```sh
+cargo run --release --bin sandbox -- --headless --screenshot shot.png
+cargo run --release --bin sandbox -- --headless --start 2672,2160 --camera 20,40,55 --screenshot river.png
+cargo run --release -p xenon --example worldmap -- 1 128 map.png
+```
+
+The first two write a 1280x720 PNG; the third writes the world map of seed
+1 and lists its villages without touching the GPU at all.
+
+## 5. If something goes wrong
+
+| Symptom | Things to try |
+|---|---|
+| `no usable graphics adapter` | Update the GPU driver. On Linux install Vulkan drivers (`mesa-vulkan-drivers` or the vendor's). Try `WGPU_BACKEND=gl`. |
+| Window opens but is black, or crashes at start-up | Run with `RUST_LOG=debug` and keep the log. Try another backend: `WGPU_BACKEND=vulkan`, `dx12`, `metal` or `gl`. |
+| Very low frame rate on a real GPU | Check the adapter line (F3 or the log): a software adapter means the driver is not being used. Try `--msaa 1` and a smaller `--view`. |
+| Stutter while travelling | Note the F3 numbers ("in flight", "to upload", "missing") - they say whether generation or upload is the bottleneck. |
+| A test fails | `cargo test -p xenon <test name> -- --nocapture` prints the detail. |
+
+Logs go to stderr; `RUST_LOG=info` is the default for the sandbox.
+
+## Known limitations
+
+These are not bugs to report - they are simply not built yet:
+
+- No sound, no networking, no save games, no inventory/combat/UI widgets.
+  This is an engine and a walking-around demo, not a game.
+- Buildings are solid; there are no interiors or doors that open.
+- Rivers are crossed at fords; there are no bridges.
+- One character rig (humanoid); no animals or monsters.
+- Level-of-detail changes pop rather than fade, and cliffs can show small
+  seams where chunks of different detail meet.
+- Everything has only been run on a software renderer so far (see above),
+  so real-GPU behaviour - driver quirks, high-DPI scaling, vsync pacing -
+  is untested until you run it.

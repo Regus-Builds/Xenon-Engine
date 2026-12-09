@@ -1045,7 +1045,7 @@ fn lay_out(s: &mut Settlement, roads: &SegmentSet) {
         place(s, PropKind::MarketStall, tile, yaw, rng.below(6) as u8);
     }
     let p = center + vec2(1.0, -1.0).normalize() * (PLAZA_RADIUS + 1.0);
-    place(s, PropKind::Signpost, ivec2(p.x.floor() as i32, p.y.floor() as i32), rng.range(0.0, 6.28), 0);
+    place(s, PropKind::Signpost, ivec2(p.x.floor() as i32, p.y.floor() as i32), rng.range(0.0, std::f32::consts::TAU), 0);
 
     // Clutter beside the houses.
     for i in 0..s.buildings.len() {
@@ -1060,7 +1060,7 @@ fn lay_out(s: &mut Settlement, roads: &SegmentSet) {
                 2 => ivec2(rng.int(b.min.x, b.max.x), b.min.y - 1),
                 _ => ivec2(b.min.x - 1, rng.int(b.min.y, b.max.y)),
             };
-            place(s, kind, tile, rng.range(0.0, 6.28), rng.below(6) as u8);
+            place(s, kind, tile, rng.range(0.0, std::f32::consts::TAU), rng.below(6) as u8);
         }
     }
     // A few fences and hay bales towards the edge.
@@ -1079,7 +1079,7 @@ fn lay_out(s: &mut Settlement, roads: &SegmentSet) {
             // Fences run round the settlement, not towards it.
             (-a.sin()).atan2(a.cos()) + std::f32::consts::FRAC_PI_2
         } else {
-            rng.range(0.0, 6.28)
+            rng.range(0.0, std::f32::consts::TAU)
         };
         place(s, kind, tile, yaw, rng.below(6) as u8);
     }

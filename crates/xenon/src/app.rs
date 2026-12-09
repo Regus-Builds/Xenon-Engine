@@ -279,7 +279,7 @@ impl<G: Game, F: FnOnce(&mut Engine) -> G> WindowApp<G, F> {
             "window {width}x{height}, surface {surface_format:?} viewed as {view_format:?}, {present_mode:?}"
         );
 
-        let renderer = Renderer::new(gpu, view_format, width, height, config.renderer.clone());
+        let renderer = Renderer::new(gpu, view_format, width, height, config.renderer);
         let mut engine = Engine {
             renderer,
             input: Input::default(),
@@ -484,7 +484,7 @@ impl<G: Game> Headless<G> {
         let gpu = Gpu::headless()?;
         log::info!("headless on {}", gpu.adapter_summary());
         let (width, height) = (config.width.max(1), config.height.max(1));
-        let renderer = Renderer::new(gpu, TargetFormat::Rgba8UnormSrgb, width, height, config.renderer.clone());
+        let renderer = Renderer::new(gpu, TargetFormat::Rgba8UnormSrgb, width, height, config.renderer);
         let target = renderer.create_offscreen_target(width, height);
         let mut engine = Engine {
             renderer,
