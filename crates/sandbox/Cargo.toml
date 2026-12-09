@@ -1,0 +1,16 @@
+[package]
+name = "xenon-sandbox"
+description = "Playable demo for the Xenon engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sandbox"
+path = "src/main.rs"
+
+[dependencies]
+xenon = { path = "../xenon" }
+log.workspace = true
+env_logger.workspace = true
