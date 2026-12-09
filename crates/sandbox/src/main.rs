@@ -5,6 +5,7 @@
 
 mod game;
 mod hud;
+mod interact;
 
 use game::{Options, Sandbox};
 use xenon::app::{run, AppConfig, Headless};

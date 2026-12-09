@@ -257,6 +257,32 @@ fn terrain_streams_and_answers_queries() {
     // A ray pointing at the sky hits nothing.
     assert!(terrain.raycast(&Ray::new(top, Vec3::Y), 1000.0).is_none());
 
+    // Scenery can be pointed at: aim at the foot of a tree's trunk from a
+    // little way off and above, and the pick returns that tree (or
+    // something standing in front of it), never anything behind the ground.
+    let chunk = terrain.chunk(ChunkCoord::from_world(focus.x, focus.z)).expect("the spawn chunk is loaded");
+    let tree = *chunk.props.iter().find(|p| p.kind.is_tree()).expect("a tree somewhere in the spawn chunk");
+    let bounds = terrain.prop_bounds(&tree);
+    assert!(bounds.contains(tree.pos + Vec3::Y * 0.5) && bounds.max.y > tree.pos.y + 1.0);
+    let aim = tree.pos + Vec3::Y * 0.3 * tree.scale;
+    let eye = aim + vec3(4.0, 2.5, 3.0);
+    let ray = Ray::new(eye, (aim - eye).normalize());
+    let hit = terrain.pick_prop(&ray, 200.0, |p| p.kind.is_tree()).expect("the ray runs into the trunk");
+    // The hit is on the near side of the trunk's axis, or on a nearer tree.
+    assert!(hit.distance <= eye.distance(aim) + 0.01);
+    assert!(hit.prop == tree || hit.distance < eye.distance(aim) - 0.3, "picked {:?} instead", hit.prop.kind);
+    if hit.prop == tree {
+        assert!(hit.distance > eye.distance(aim) - 1.0, "a trunk is not that thick: {}", eye.distance(aim) - hit.distance);
+    }
+    assert!(terrain.pick_prop(&ray, 200.0, |_| false).is_none(), "the filter excludes everything");
+    assert!(terrain.pick_prop(&Ray::new(eye + Vec3::Y * 300.0, Vec3::Y), 200.0, |_| true).is_none());
+    // A ray passing well clear above the tree does not pick it, though it
+    // crosses the square the tree stands on.
+    let over = Ray::new(vec3(eye.x, bounds.max.y + 3.0, eye.z), (aim - eye).with_y(0.0).normalize());
+    assert!(terrain.pick_prop(&over, 12.0, |p| *p == tree).is_none());
+    let ground = terrain.raycast(&ray, 200.0).expect("the ground is beyond the tree");
+    assert!(hit.distance <= ground.distance + 0.5);
+
     // The spawn point is somewhere a character can stand and walk from.
     let start = terrain.nearest_walkable(spawn, 16).expect("walkable ground near the spawn");
     let goal = (2..24)

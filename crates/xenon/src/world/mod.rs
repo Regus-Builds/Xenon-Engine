@@ -32,7 +32,7 @@ pub use biome::{Biome, Ground};
 pub use chunk::{ChunkData, Prop, Tile};
 pub use gen::WorldGen;
 pub use props::{PropKind, PropLibrary};
-pub use terrain::{Terrain, TerrainConfig};
+pub use terrain::{PropHit, RayHit, Terrain, TerrainConfig};
 
 use crate::math::*;
 

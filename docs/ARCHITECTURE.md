@@ -113,7 +113,9 @@ A `ChunkData` holds heights (with a one-vertex border), blended vertex
 colours, 32 x 32 `Tile`s (biome, ground type, flags such as `BLOCKED`,
 `WATER`, `ROAD`), river levels and a list of props. Ground colour at each
 vertex is the average of the surrounding 4 x 4 tiles - the soft "underlay"
-blending of classic tile-based games.
+blending of classic tile-based games - with roads weighted more heavily so
+that a narrow path keeps its colour; paved tiles are drawn flat in their
+own colour instead.
 
 The mesher turns a chunk into a vertex buffer at one of four levels of
 detail (1, 2, 4 or 8 tiles per quad), with skirts hiding the cracks between
@@ -129,7 +131,9 @@ levels, and bakes in the props at a matching prop detail level.
 3. unloads chunks that have fallen out of range.
 
 It also answers gameplay queries on the loaded world: `height_at`, `tile`,
-`is_walkable`, `raycast` (a grid walk with exact triangle tests) and
+`is_walkable`, `raycast` (a grid walk with exact triangle tests),
+`pick_prop` (the nearest piece of scenery a ray strikes before the ground:
+bounding boxes first, then the triangles of the prop's shape) and
 `find_path` (A*, eight directions, no corner cutting).
 
 Beyond the streamed area, `world/far.rs` builds low-detail meshes of the

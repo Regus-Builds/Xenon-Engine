@@ -16,6 +16,8 @@ animal is built from code.
 | ![Dusk in a 16,384-tile world](docs/images/dusk.png) | ![World map of seed 1](docs/images/worldmap.png) |
 | ![Cattle and sheep at the edge of a village](docs/images/herd.png) | ![The procedural bodies](docs/images/animals.png) |
 
+![Right-click options and the chat box](docs/images/menu.png)
+
 ## Quick start
 
 You need [Rust](https://rustup.rs) 1.87 or newer and a working graphics
@@ -32,6 +34,7 @@ it, and further out there are deer (which run from you) and wolves.
 | Input | Action |
 |---|---|
 | Left click | Walk to a tile (hold Shift to run) - also works on the minimap |
+| Right click | List everything you can do with what is under the pointer: walk, greet, examine |
 | W A S D | Walk relative to the camera |
 | R | Toggle running |
 | Right or middle drag, arrow keys | Orbit the camera |
@@ -95,7 +98,10 @@ configuration in this repository; everything runs locally.
   skeletal animation: idle, walk, run and wave, cross-faded.
 - Procedural four-legged animals from one adjustable body plan - sheep,
   cows, pigs, deer and wolves are presets - that walk, gallop and graze.
-- Tile-based movement with A* pathfinding, mouse picking and click-to-move.
+- Tile-based movement with A* pathfinding and click-to-move.
+- Exact mouse picking of the ground, characters and scenery, which the
+  sandbox uses for old-MMO-style right-click menus, hover text and a chat
+  box.
 - A smoothed third-person orbit camera that stays out of the terrain.
 
 ## World sizes
@@ -140,7 +146,7 @@ fn main() {
 [`crates/xenon/examples/minimal.rs`](crates/xenon/examples/minimal.rs) is a
 complete game in about a hundred lines: a world, a walking character and a
 camera. [`crates/sandbox`](crates/sandbox) builds on the same pieces to add
-villagers, animals, a minimap, a world map and a HUD.
+villagers, animals, right-click menus, a minimap, a world map and a HUD.
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the engine is put
 together, and `cargo doc -p xenon --open` gives the API reference.
 

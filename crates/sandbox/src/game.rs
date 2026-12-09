@@ -2,6 +2,7 @@
 //! herds and wary wildlife, and a world to walk around in.
 
 use crate::hud::Hud;
+use crate::interact::{self, Action, ChatLog, Choice, ContextMenu};
 use std::sync::Arc;
 use std::time::Duration;
 use xenon::actor::{Character, Gait};
@@ -16,7 +17,7 @@ use xenon::math::*;
 use xenon::render::{Environment, Frame, SkinnedMeshId, Ui};
 use xenon::world::chunk::flags;
 use xenon::world::nav::{can_step, PathOptions};
-use xenon::world::{Terrain, TerrainConfig, WorldConfig, WorldGen};
+use xenon::world::{PropKind, Terrain, TerrainConfig, WorldConfig, WorldGen};
 
 /// Command-line options.
 #[derive(Clone, Debug)]
@@ -76,6 +77,9 @@ enum Temper {
 /// One kind of animal: a body shared by every animal of that kind, and
 /// how it behaves.
 struct Species {
+    name: &'static str,
+    /// What examining one says.
+    description: &'static str,
     mesh: SkinnedMeshId,
     rig: Arc<Rig>,
     gait: Gait,
@@ -137,6 +141,12 @@ pub struct Sandbox {
     marker: Option<(IVec2, f32)>,
     /// The villager being greeted, and for how much longer.
     greeting: Option<(usize, f32)>,
+    /// The right-click menu, while it is open.
+    menu: Option<ContextMenu>,
+    /// What a left click would do right now, and how many other choices a
+    /// right click would offer.
+    hover: Option<(Choice, usize)>,
+    chat: ChatLog,
     show_help: bool,
     show_debug: bool,
     show_map: bool,
@@ -250,6 +260,14 @@ impl Sandbox {
             clock_fast: false,
             marker: None,
             greeting: None,
+            menu: None,
+            hover: None,
+            chat: {
+                let mut chat = ChatLog::default();
+                chat.say("Welcome to Xenon.", interact::SYSTEM);
+                chat.say("Left click to walk, right click for more options.", interact::SYSTEM);
+                chat
+            },
             show_help: false,
             show_debug: false,
             show_map: false,
@@ -271,45 +289,35 @@ impl Sandbox {
     fn species(engine: &mut Engine) -> Vec<Species> {
         let sheep = QuadrupedStyle::sheep();
         let cow = QuadrupedStyle::cow();
+        let white_faced = QuadrupedStyle {
+            face: hex(0xe4dccb),
+            nose: hex(0xcfa69c),
+            legs: hex(0xe4dccb),
+            ..sheep
+        };
+        let brown_cow = QuadrupedStyle {
+            coat: hex(0x8a5a36),
+            belly: hex(0x7a4e2e),
+            face: hex(0x8a5a36),
+            legs: hex(0x7a4e2e),
+            patches: Some(hex(0xe9e2d2)),
+            ..cow
+        };
         let table = [
-            (sheep, Temper::Placid, 1.0, 3.6, 6, 0.6),
-            (
-                QuadrupedStyle {
-                    face: hex(0xe4dccb),
-                    nose: hex(0xcfa69c),
-                    legs: hex(0xe4dccb),
-                    ..sheep
-                },
-                Temper::Placid,
-                1.0,
-                3.6,
-                6,
-                0.6,
-            ),
-            (cow, Temper::Placid, 0.9, 3.2, 7, 0.65),
-            (
-                QuadrupedStyle {
-                    coat: hex(0x8a5a36),
-                    belly: hex(0x7a4e2e),
-                    face: hex(0x8a5a36),
-                    legs: hex(0x7a4e2e),
-                    patches: Some(hex(0xe9e2d2)),
-                    ..cow
-                },
-                Temper::Placid,
-                0.9,
-                3.2,
-                7,
-                0.65,
-            ),
-            (QuadrupedStyle::pig(), Temper::Placid, 1.1, 3.4, 5, 0.5),
-            (QuadrupedStyle::doe(), Temper::Skittish, 1.3, 6.2, 12, 0.5),
-            (QuadrupedStyle::deer(), Temper::Skittish, 1.3, 6.2, 12, 0.45),
-            (QuadrupedStyle::wolf(), Temper::Bold, 1.7, 5.6, 22, 0.12),
+            ("Sheep", "A sheep, mostly wool.", sheep, Temper::Placid, 1.0, 3.6, 6, 0.6),
+            ("Sheep", "A sheep with a pale face.", white_faced, Temper::Placid, 1.0, 3.6, 6, 0.6),
+            ("Cow", "A cow. It chews and considers you.", cow, Temper::Placid, 0.9, 3.2, 7, 0.65),
+            ("Cow", "A brown and white cow.", brown_cow, Temper::Placid, 0.9, 3.2, 7, 0.65),
+            ("Pig", "A pig, rooting about.", QuadrupedStyle::pig(), Temper::Placid, 1.1, 3.4, 5, 0.5),
+            ("Doe", "A doe. Easily startled.", QuadrupedStyle::doe(), Temper::Skittish, 1.3, 6.2, 12, 0.5),
+            ("Stag", "A stag with a fine set of antlers.", QuadrupedStyle::deer(), Temper::Skittish, 1.3, 6.2, 12, 0.45),
+            ("Wolf", "A wolf. Best admired from here.", QuadrupedStyle::wolf(), Temper::Bold, 1.7, 5.6, 22, 0.12),
         ];
         table
             .into_iter()
-            .map(|(style, temper, walk_speed, run_speed, range, grazes)| Species {
+            .map(|(name, description, style, temper, walk_speed, run_speed, range, grazes)| Species {
+                name,
+                description,
                 mesh: engine
                     .renderer
                     .create_skinned_mesh(&build_quadruped(&style))
@@ -492,7 +500,9 @@ impl Sandbox {
         let scale = Self::ui_scale(engine);
 
         if input.key_pressed(KeyCode::Escape) {
-            if self.show_map {
+            if self.menu.is_some() {
+                self.menu = None;
+            } else if self.show_map {
                 self.show_map = false;
             } else {
                 engine.quit();
@@ -545,47 +555,53 @@ impl Sandbox {
             self.camera.zoom(0.88f32.powf(zoom));
         }
 
-        // Click to move (or to greet a villager).
-        let click = input.clicked(MouseButton::Left).then(|| input.mouse_position());
+        // Pointing: a left click does the first thing on offer for whatever
+        // is under the cursor, a right click lists everything.
+        let mouse = input.mouse_position();
+        let left = input.clicked(MouseButton::Left);
+        let right = input.clicked(MouseButton::Right);
         let run = input.shift() || self.player.mover.running;
         let move_axes = vec2(
             input.axis(KeyCode::KeyA, KeyCode::KeyD),
             input.axis(KeyCode::KeyS, KeyCode::KeyW),
         );
-        if let Some(mouse) = click {
+        let pointing = input.mouse_inside() || left || right;
+        if left || right {
             self.autopilot = false;
-            if self.show_map {
+        }
+        if self.show_map {
+            self.menu = None;
+            self.hover = None;
+            if left {
                 self.show_map = false;
-            } else if let Some(tile) = self
-                .show_minimap
-                .then(|| self.hud.minimap_tile_at(screen, scale, mouse))
-                .flatten()
-            {
-                self.walk_player_to(tile, run);
-            } else {
-                let ray = self.camera.camera(engine.renderer.aspect()).screen_ray(mouse, screen);
-                let ground = self.terrain.raycast(&ray, 900.0);
-                let villager = self
-                    .npcs
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, n)| n.character.pick(&ray).map(|d| (i, d)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1));
-                match (villager, ground) {
-                    (Some((i, d)), g) if g.is_none_or(|g| d < g.distance) => {
-                        let npc = &mut self.npcs[i];
-                        // The villager finishes the step under way, then
-                        // turns and waves (see `update_npcs`).
-                        npc.character.mover.stop();
-                        npc.character.emote(clip::WAVE);
-                        npc.wait = 4.0;
-                        self.player.mover.face(npc.character.mover.position);
-                        self.greeting = Some((i, 3.5));
-                    }
-                    (_, Some(hit)) => self.walk_player_to(hit.tile, run),
-                    _ => {}
-                }
             }
+        } else if let Some(menu) = self.menu.take() {
+            // The menu is open: pick from it, replace it, or dismiss it.
+            self.hover = None;
+            if left {
+                if let Some(i) = menu.choice_at(mouse, scale) {
+                    self.perform(menu.choices[i].action.clone(), run);
+                }
+            } else if right {
+                self.menu = Some(ContextMenu::open(mouse, self.choices_at(engine, mouse), screen, scale));
+            } else if !menu.abandoned_by(mouse, scale) {
+                self.menu = Some(menu);
+            }
+        } else if pointing {
+            let mut choices = self.choices_at(engine, mouse);
+            if right {
+                self.hover = None;
+                self.menu = Some(ContextMenu::open(mouse, choices, screen, scale));
+            } else if left {
+                let first = choices.swap_remove(0);
+                self.perform(first.action, run);
+            } else {
+                // Everything but the first choice and the closing "Cancel".
+                let more = choices.len().saturating_sub(2);
+                self.hover = Some((choices.swap_remove(0), more));
+            }
+        } else {
+            self.hover = None;
         }
 
         // Keyboard movement: queue one tile at a time in the direction held,
@@ -614,6 +630,96 @@ impl Sandbox {
         if wants_screenshot {
             self.screenshots += 1;
             engine.request_screenshot(format!("xenon-screenshot-{:03}.png", self.screenshots));
+        }
+    }
+
+    /// Everything that can be done at a screen position, most likely
+    /// first. Never empty: the last entry is always "Cancel".
+    fn choices_at(&self, engine: &Engine, mouse: Vec2) -> Vec<Choice> {
+        let screen = engine.screen_size();
+        let scale = Self::ui_scale(engine);
+        if let Some(tile) = self
+            .show_minimap
+            .then(|| self.hud.minimap_tile_at(screen, scale, mouse))
+            .flatten()
+        {
+            return vec![Choice::walk_here(tile), Choice::cancel()];
+        }
+
+        let ray = self.camera.camera(engine.renderer.aspect()).screen_ray(mouse, screen);
+        let ground = self.terrain.raycast(&ray, 900.0);
+        let reach = ground.map_or(900.0, |g| g.distance);
+        // The nearest villager, animal and solid piece of scenery in front
+        // of the ground; whichever of those is nearest is what is pointed at.
+        let nearest = |picks: &mut dyn Iterator<Item = (usize, Option<f32>)>| {
+            picks
+                .filter_map(|(i, d)| d.filter(|d| *d < reach).map(|d| (i, d)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        let villager = nearest(&mut self.npcs.iter().enumerate().map(|(i, n)| (i, n.character.pick(&ray))));
+        let animal = nearest(&mut self.animals.iter().enumerate().map(|(i, a)| (i, a.character.pick(&ray))));
+        let prop = self.terrain.pick_prop(&ray, 900.0, |p| p.kind.blocks_movement());
+        let distance_of = |pick: Option<(usize, f32)>| pick.map_or(f32::INFINITY, |p| p.1);
+        let (dv, da, dp) = (distance_of(villager), distance_of(animal), prop.map_or(f32::INFINITY, |p| p.distance));
+
+        let mut choices = Vec::new();
+        // "Walk here" always means the ground under the cursor.
+        let walk = ground.map(|g| Choice::walk_here(g.tile));
+        if let Some((i, _)) = villager.filter(|_| dv <= da && dv <= dp) {
+            let npc = &self.npcs[i];
+            choices.push(Choice::new("Greet", &npc.name, interact::PERSON, Action::Greet(i)));
+            choices.extend(walk);
+            let text = format!("{} lives hereabouts and seems friendly enough.", npc.name);
+            choices.push(Choice::new("Examine", &npc.name, interact::PERSON, Action::Examine(text)));
+        } else if let Some((i, _)) = animal.filter(|_| da <= dp) {
+            let species = &self.species[self.animals[i].species];
+            choices.extend(walk);
+            choices.push(Choice::new("Examine", species.name, interact::THING, Action::Examine(species.description.into())));
+        } else if let Some(hit) = prop {
+            choices.extend(walk);
+            let kind = hit.prop.kind;
+            choices.push(Choice::new("Examine", kind.name(), interact::THING, Action::Examine(describe_prop(kind))));
+        } else if let Some(g) = ground {
+            choices.extend(walk);
+            if let Some(tile) = self.terrain.tile(g.tile.x, g.tile.y) {
+                let text = if tile.has(flags::WATER) {
+                    "Water, too deep to wade.".to_string()
+                } else if tile.has(flags::ROAD) {
+                    format!("{} underfoot: a road, worn by many feet.", tile.ground.name())
+                } else {
+                    format!("{} underfoot. This is {} country.", tile.ground.name(), tile.biome.name().to_lowercase())
+                };
+                choices.push(Choice::new("Examine", "ground", interact::THING, Action::Examine(text)));
+            }
+        }
+        choices.push(Choice::cancel());
+        choices
+    }
+
+    /// Carries out a choice.
+    fn perform(&mut self, action: Action, run: bool) {
+        match action {
+            Action::WalkTo(tile) => {
+                let was = self.player.mover.destination();
+                self.walk_player_to(tile, run);
+                let here = self.player.mover.tile();
+                if self.player.mover.destination() == was && !self.player.mover.is_moving() && (tile - here).abs().max_element() > 1 {
+                    self.chat.say("You can't find a way there.", interact::SYSTEM);
+                }
+            }
+            Action::Greet(i) => {
+                // The villager finishes the step under way, then turns and
+                // waves (see `update_npcs`).
+                let npc = &mut self.npcs[i];
+                npc.character.mover.stop();
+                npc.character.emote(clip::WAVE);
+                npc.wait = 4.0;
+                self.player.mover.face(npc.character.mover.position);
+                self.chat.say(format!("{}: Hello there!", npc.name), interact::SPEECH);
+                self.greeting = Some((i, 3.5));
+            }
+            Action::Examine(text) => self.chat.say(text, interact::PLAIN),
+            Action::Cancel => {}
         }
     }
 
@@ -794,7 +900,19 @@ impl Sandbox {
                 self.terrain.config().view_distance
             ));
         }
-        let below_status = Hud::text_panel(ui, 10.0 * scale, 10.0 * scale, scale, &lines) + 8.0 * scale;
+        let mut below_status = Hud::text_panel(ui, 10.0 * scale, 10.0 * scale, scale, &lines) + 8.0 * scale;
+
+        // What a click would do, as the old games showed in the corner.
+        if let (Some((choice, more)), false) = (&self.hover, map_open) {
+            let (x, y) = (12.0 * scale, below_status - 3.0 * scale);
+            choice.draw(ui, x, y, scale, Color::WHITE);
+            if *more > 0 {
+                let w = Ui::measure_text(&format!("{} ", choice.label()), scale).x;
+                let plural = if *more == 1 { "" } else { "s" };
+                ui.text_shadowed(x + w, y, &format!("/ {more} more option{plural}"), scale, rgba(255, 255, 255, 170));
+            }
+            below_status += 12.0 * scale;
+        }
 
         if map_open {
             // Its own "Press M to close" is all the help needed.
@@ -805,6 +923,7 @@ impl Sandbox {
                 "R               toggle running",
                 "Right drag      orbit camera (or arrow keys)",
                 "Scroll          zoom (or Page Up / Page Down)",
+                "Right click     list everything you can do there",
                 "Space           wave      click a villager to greet",
                 "M / N           world map / minimap",
                 "[ ]  T  P       change, fast-forward, pause time",
@@ -832,6 +951,13 @@ impl Sandbox {
                 self.player.mover.position,
                 &title,
             );
+        }
+
+        if !map_open {
+            self.chat.draw(ui, scale);
+        }
+        if let Some(menu) = &self.menu {
+            menu.draw(ui, scale, engine.input.mouse_position());
         }
     }
 }
@@ -868,6 +994,7 @@ impl Game for Sandbox {
         self.player.update(dt, &self.terrain);
         self.update_npcs(dt);
         self.update_animals(dt);
+        self.chat.update(dt);
 
         let sea = self.gen.config().sea_level;
         let terrain = &self.terrain;
@@ -940,6 +1067,26 @@ impl Game for Sandbox {
     }
 }
 
+/// What examining a piece of scenery says.
+fn describe_prop(kind: PropKind) -> String {
+    match kind {
+        PropKind::House => "Somebody's home. The door is shut.".into(),
+        PropKind::Well => "The village well. The water looks clean.".into(),
+        PropKind::MarketStall => "A market stall, laid out with produce.".into(),
+        PropKind::LampPost => "A lamp post.".into(),
+        PropKind::Signpost => "A signpost. The paint has worn away.".into(),
+        PropKind::Barrel => "A barrel. Something sloshes inside.".into(),
+        PropKind::Crate => "A wooden crate, nailed shut.".into(),
+        PropKind::HayBale => "A bale of hay.".into(),
+        PropKind::Fence => "A length of fence.".into(),
+        PropKind::Boulder | PropKind::Rock | PropKind::SnowRock => "Solid rock.".into(),
+        PropKind::Stump => "All that is left of a tree.".into(),
+        PropKind::Cactus => "A cactus. Not for leaning on.".into(),
+        kind if kind.is_tree() => format!("{}: a fine tree.", kind.name()),
+        kind => format!("{}.", kind.name()),
+    }
+}
+
 /// These drive the whole sandbox through the headless runner with
 /// synthetic input. They need a graphics adapter (a software one will do)
 /// and skip themselves when there is none.
@@ -988,6 +1135,44 @@ mod tests {
         (p.x > 8.0 && p.y > 40.0 && p.x < screen.x - 8.0 && p.y < screen.y - 8.0).then_some(p)
     }
 
+    /// A reachable tile a few steps from the player, and the pixel to click
+    /// for it: on screen, clear of the minimap, and with nothing standing
+    /// between it and the camera.
+    fn clickable_tile(app: &Headless<Sandbox>) -> Option<(IVec2, Vec2)> {
+        let g = &app.game;
+        let from = g.player.mover.tile();
+        let opts = PathOptions::default();
+        for r in 3..9i32 {
+            for (dx, dz) in [(r, 0), (0, r), (-r, 0), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)] {
+                let tile = from + ivec2(dx, dz);
+                let reachable = g.terrain.is_walkable(tile.x, tile.y)
+                    && g.terrain.find_path(from, tile, &opts).is_some_and(|p| p.reaches_goal);
+                let Some(p) = tile_on_screen(app, tile).filter(|_| reachable) else { continue };
+                // Exactly what a click there would offer: walking to this
+                // tile, a look at the ground, and nothing else.
+                let choices = g.choices_at(&app.engine, p);
+                if choices.len() == 3 && choices[0].action == Action::WalkTo(tile) {
+                    return Some((tile, p));
+                }
+            }
+        }
+        None
+    }
+
+    /// A villager who can be clicked, and where: on screen with nothing in
+    /// front of them.
+    fn clickable_villager(app: &Headless<Sandbox>) -> Option<(usize, Vec2)> {
+        let g = &app.game;
+        let screen = app.engine.screen_size();
+        let camera = g.camera.camera(app.engine.renderer.aspect());
+        g.npcs.iter().enumerate().find_map(|(i, n)| {
+            let chest = n.character.mover.position + Vec3::Y * 1.0;
+            let p = camera.world_to_screen(chest, screen)?;
+            let visible = p.x > 10.0 && p.y > 40.0 && p.x < screen.x - 10.0 && p.y < screen.y - 10.0;
+            (visible && g.choices_at(&app.engine, p)[0].action == Action::Greet(i)).then_some((i, p))
+        })
+    }
+
     #[test]
     fn the_player_starts_in_a_village_on_walkable_ground() {
         let Some(app) = start() else { return };
@@ -1003,32 +1188,7 @@ mod tests {
     #[test]
     fn clicking_the_ground_walks_the_player_there() {
         let Some(mut app) = start() else { return };
-        let from = app.game.player.mover.tile();
-        // Find a reachable tile a few steps away that is on screen and whose
-        // click really lands on it (nothing in front of it).
-        let opts = PathOptions::default();
-        let mut choice = None;
-        'search: for r in 3..9i32 {
-            for (dx, dz) in [(r, 0), (0, r), (-r, 0), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)] {
-                let tile = from + ivec2(dx, dz);
-                let g = &app.game;
-                let reachable = g.terrain.is_walkable(tile.x, tile.y)
-                    && g.terrain.find_path(from, tile, &opts).is_some_and(|p| p.reaches_goal);
-                let Some(p) = tile_on_screen(&app, tile).filter(|_| reachable) else { continue };
-                if Hud::minimap_rect(app.engine.screen_size(), 1.0).contains(p) {
-                    continue;
-                }
-                let camera = g.camera.camera(app.engine.renderer.aspect());
-                let ray = camera.screen_ray(p, app.engine.screen_size());
-                let lands = g.terrain.raycast(&ray, 900.0).is_some_and(|h| h.tile == tile);
-                let npc_in_the_way = g.npcs.iter().any(|n| n.character.pick(&ray).is_some());
-                if lands && !npc_in_the_way {
-                    choice = Some((tile, p));
-                    break 'search;
-                }
-            }
-        }
-        let (tile, pixel) = choice.expect("some nearby tile can be clicked");
+        let (tile, pixel) = clickable_tile(&app).expect("some nearby tile can be clicked");
 
         app.engine.input.inject_click(MouseButton::Left, pixel);
         app.update(DT);
@@ -1143,6 +1303,146 @@ mod tests {
     }
 
     #[test]
+    fn right_click_lists_the_options_and_examining_reports_in_the_chat_box() {
+        let Some(mut app) = start() else { return };
+        let (tile, pixel) = clickable_tile(&app).expect("some nearby tile can be clicked");
+
+        // Resting the pointer there shows what a click would do.
+        app.engine.input.inject_mouse_move(pixel);
+        app.update(DT);
+        let (hover, more) = app.game.hover.clone().expect("the pointer is over the world");
+        assert_eq!((hover.label().as_str(), more), ("Walk here", 1));
+
+        // A right click opens the menu and does nothing else.
+        app.engine.input.inject_click(MouseButton::Right, pixel);
+        app.update(DT);
+        let menu = app.game.menu.as_ref().expect("a right click opens the menu");
+        let labels: Vec<String> = menu.choices.iter().map(|c| c.label()).collect();
+        assert_eq!(labels, ["Walk here", "Examine ground", "Cancel"]);
+        assert!(menu.rect(1.0).contains(pixel) || menu.rect(1.0).y >= pixel.y - 1.0, "the menu opens at the pointer");
+        assert!(!app.game.player.mover.is_moving());
+        assert!(app.game.hover.is_none(), "no hover text behind an open menu");
+        assert_eq!(app.render().len(), 640 * 360 * 4, "the menu draws");
+
+        // Choosing "Examine" describes the ground in the chat box.
+        let said = app.game.chat.lines().count();
+        let examine = app.game.menu.as_ref().unwrap().row_center(1, 1.0);
+        app.engine.input.inject_click(MouseButton::Left, examine);
+        app.update(DT);
+        assert!(app.game.menu.is_none(), "choosing closes the menu");
+        assert!(!app.game.player.mover.is_moving(), "examining is not walking");
+        assert_eq!(app.game.chat.lines().count(), said + 1);
+        assert!(app.game.chat.last().unwrap().contains("underfoot"), "said {:?}", app.game.chat.last());
+
+        // Escape closes an open menu rather than quitting.
+        app.engine.input.inject_click(MouseButton::Right, pixel);
+        app.update(DT);
+        assert!(app.game.menu.is_some());
+        app.engine.input.inject_key(KeyCode::Escape, true);
+        app.update(DT);
+        app.engine.input.inject_key(KeyCode::Escape, false);
+        app.update(DT);
+        assert!(app.game.menu.is_none() && !app.engine.quit_requested());
+
+        // So does moving the pointer well away, or clicking beside it.
+        app.engine.input.inject_click(MouseButton::Right, pixel);
+        app.update(DT);
+        let r = app.game.menu.as_ref().unwrap().rect(1.0);
+        let beside = vec2(if r.x > 60.0 { r.x - 12.0 } else { r.x + r.w + 12.0 }, r.y + 10.0);
+        app.engine.input.inject_mouse_move(beside);
+        app.update(DT);
+        assert!(app.game.menu.is_some(), "a small slip off the menu keeps it open");
+        app.engine.input.inject_click(MouseButton::Left, beside);
+        app.update(DT);
+        assert!(app.game.menu.is_none());
+        assert!(!app.game.player.mover.is_moving(), "a click that dismisses the menu does not also walk");
+        app.engine.input.inject_click(MouseButton::Right, pixel);
+        app.update(DT);
+        let r = app.game.menu.as_ref().unwrap().rect(1.0);
+        let far = vec2(if r.x > 320.0 { r.x - 200.0 } else { r.x + r.w + 200.0 }, r.y);
+        app.engine.input.inject_mouse_move(far);
+        app.update(DT);
+        assert!(app.game.menu.is_none(), "leaving the menu behind dismisses it");
+
+        // "Walk here" from the menu walks.
+        app.engine.input.inject_click(MouseButton::Right, pixel);
+        app.update(DT);
+        let walk = app.game.menu.as_ref().unwrap().row_center(0, 1.0);
+        app.engine.input.inject_click(MouseButton::Left, walk);
+        app.update(DT);
+        assert_eq!(app.game.player.mover.destination(), Some(tile));
+    }
+
+    #[test]
+    fn villagers_animals_and_scenery_offer_their_own_options() {
+        let Some(mut app) = start() else { return };
+        let screen = app.engine.screen_size();
+        let labels = |app: &Headless<Sandbox>, p: Vec2| -> Vec<String> { app.game.choices_at(&app.engine, p).iter().map(|c| c.label()).collect() };
+
+        // Sweep the screen and sort what is on offer by kind.
+        let (mut villager, mut scenery, mut animal) = (None, None, None);
+        for y in (44..352).step_by(6) {
+            for x in (8..632).step_by(6) {
+                let p = vec2(x as f32, y as f32);
+                if Hud::minimap_rect(screen, 1.0).contains(p) {
+                    continue;
+                }
+                let choices = app.game.choices_at(&app.engine, p);
+                assert_eq!(choices.last().map(|c| c.label()), Some("Cancel".to_string()));
+                match (&choices[0].action, choices.get(1).map(|c| c.verb)) {
+                    (Action::Greet(_), _) => villager = villager.or(Some(p)),
+                    (Action::WalkTo(_), Some("Examine")) if choices[1].object != "ground" => {
+                        let is_animal = app.game.species.iter().any(|s| s.name == choices[1].object);
+                        if is_animal {
+                            animal = animal.or(Some(p));
+                        } else {
+                            scenery = scenery.or(Some(p));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // The spawn village always has houses, a well and stalls in view.
+        let p = scenery.expect("some scenery is on screen in the village square");
+        let l = labels(&app, p);
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert!(l[0] == "Walk here" && l[1].starts_with("Examine ") && l[2] == "Cancel", "{l:?}");
+        app.engine.input.inject_click(MouseButton::Right, p);
+        app.update(DT);
+        let at = app.game.menu.as_ref().expect("menu").row_center(1, 1.0);
+        app.engine.input.inject_click(MouseButton::Left, at);
+        app.update(DT);
+        assert!(!app.game.chat.last().unwrap().is_empty());
+        assert!(!app.game.player.mover.is_moving());
+
+        if let Some(p) = villager {
+            let l = labels(&app, p);
+            assert!(l[0].starts_with("Greet ") && l.contains(&"Walk here".to_string()), "{l:?}");
+            let name = l[0].trim_start_matches("Greet ").to_string();
+            assert!(l.contains(&format!("Examine {name}")), "{l:?}");
+            // Pick "Greet" from the menu rather than by left click.
+            app.engine.input.inject_click(MouseButton::Right, p);
+            app.update(DT);
+            let at = app.game.menu.as_ref().expect("menu").row_center(0, 1.0);
+            app.engine.input.inject_click(MouseButton::Left, at);
+            app.update(DT);
+            assert!(app.game.greeting.is_some());
+            assert_eq!(app.game.chat.last(), Some(format!("{name}: Hello there!").as_str()));
+        } else {
+            eprintln!("no villager in view; skipping that part");
+        }
+
+        if let Some(p) = animal {
+            let l = labels(&app, p);
+            assert!(l[0] == "Walk here" && l[1].starts_with("Examine "), "{l:?}");
+        } else {
+            eprintln!("no animal in view; skipping that part");
+        }
+    }
+
+    #[test]
     fn herds_graze_and_wander_and_deer_bolt_from_the_player() {
         let Some(mut app) = start() else { return };
         assert!(app.game.animals.len() >= 10, "only {} animals found a place", app.game.animals.len());
@@ -1222,18 +1522,7 @@ mod tests {
         }
 
         // Click the first villager that is on screen and unobstructed.
-        let screen = app.engine.screen_size();
-        let camera = app.game.camera.camera(app.engine.renderer.aspect());
-        let target = app.game.npcs.iter().enumerate().find_map(|(i, n)| {
-            let chest = n.character.mover.position + Vec3::Y * 1.0;
-            let p = camera.world_to_screen(chest, screen)?;
-            let visible = p.x > 10.0 && p.y > 40.0 && p.x < screen.x - 10.0 && p.y < screen.y - 10.0;
-            let ray = camera.screen_ray(p, screen);
-            let d = n.character.pick(&ray)?;
-            let clear = app.game.terrain.raycast(&ray, 900.0).is_none_or(|h| h.distance > d);
-            let first = !app.game.npcs.iter().enumerate().any(|(j, o)| j != i && o.character.pick(&ray).is_some_and(|od| od < d));
-            (visible && clear && first && !Hud::minimap_rect(screen, 1.0).contains(p)).then_some((i, p))
-        });
+        let target = clickable_villager(&app);
         let Some((i, p)) = target else {
             eprintln!("no villager in view to greet; skipping that part");
             return;

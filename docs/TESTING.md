@@ -27,7 +27,7 @@ writing that is:
 | `xenon` unit tests | 93 | no |
 | `tests/world_features.rs` | 5 | no |
 | `tests/gpu_smoke.rs` | 7 | yes (see below) |
-| `sandbox` end-to-end tests | 8 | yes (see below) |
+| `sandbox` tests | 14 | 10 of them (see below) |
 | doc tests | 2 | no |
 
 The GPU smoke tests render off-screen and check the pixels: pipelines
@@ -35,15 +35,17 @@ build, a mesh appears over the sky, the ocean renders, a skinned character
 and a four-legged animal render and animate, terrain streams and answers
 queries, and a headless game walks a character to a goal.
 
-The sandbox tests start the whole demo without a window and play it with
-synthetic mouse and keyboard input: the player spawns in a village, a click
+Ten of the sandbox tests start the whole demo without a window and play it
+with synthetic mouse and keyboard input: the player spawns in a village, a click
 on the ground walks there, WASD walks and stops, a minimap click sets a
 route, the overlays toggle and Escape closes the map before quitting, the
 clock runs and can be changed (and noon is brighter than night),
-villagers wander and wave back when clicked, and herds graze and wander
-while a deer bolts from the player.
+villagers wander and wave back when clicked, herds graze and wander while
+a deer bolts from the player, a right click lists the options for the
+ground, scenery, villagers and animals, and choosing one walks, greets or
+describes the thing in the chat box.
 
-If no graphics adapter can be found those fifteen tests print `SKIPPED`
+If no graphics adapter can be found those seventeen tests print `SKIPPED`
 and pass, so that the suite stays usable on bare machines. To make sure
 they really ran on your GPU, turn a missing adapter into a failure and show
 their output:
@@ -88,6 +90,15 @@ times slower. What you should see and can try:
 - [ ] Walk behind a tree or a house: a dithered window opens so you can
       still see the character.
 - [ ] Click a villager: they turn, wave and greet you.
+- [ ] Rest the pointer on things: the line under the status bar says what
+      a click would do ("Walk here", "Greet Fabeth") and how many more
+      options a right click has.
+- [ ] **Right click** the well, a house, a tree, a villager, an animal,
+      the ground: a "Choose Option" menu opens under the pointer with
+      "Walk here", "Examine ..." (and "Greet ..." for villagers). Choosing
+      "Examine" prints a line in the chat box bottom-left - and it names
+      the thing you pointed at, not something behind or beside it. Escape,
+      "Cancel", or moving the pointer away closes the menu.
 - [ ] Walk out of the village: sheep, cattle and pigs stand in small herds
       in the fields around it, strolling a few steps or lowering their
       heads to graze. Their legs keep pace with the ground (no sliding).

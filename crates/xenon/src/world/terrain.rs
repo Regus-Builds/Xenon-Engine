@@ -5,12 +5,12 @@
 //! uploads finished meshes (a bounded number per frame) and decides what to
 //! load, refine or drop next. Nothing here blocks the frame.
 
-use super::chunk::{tile_triangles, ChunkData, Tile};
+use super::chunk::{tile_triangles, ChunkData, Prop, Tile};
 use super::far::{build_far_regions, FarRegion};
 use super::gen::WorldGen;
 use super::mesher::{build_chunk_mesh, ChunkMesh, MeshOptions};
 use super::nav::{self, Path, PathOptions};
-use super::props::PropLibrary;
+use super::props::{PropKind, PropLibrary};
 use super::{ChunkCoord, CHUNK_SIZE, CHUNK_SIZE_F, LOD_COUNT};
 use crate::math::*;
 use crate::render::{Frame, MeshId, Renderer};
@@ -100,6 +100,14 @@ pub struct RayHit {
     pub distance: f32,
 }
 
+/// A piece of scenery hit by [`Terrain::pick_prop`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropHit {
+    pub prop: Prop,
+    /// Distance along the ray to the prop's surface.
+    pub distance: f32,
+}
+
 /// Streaming statistics.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TerrainStats {
@@ -133,6 +141,10 @@ pub struct Terrain {
     in_flight: usize,
     far_rx: Option<Receiver<Vec<FarRegion>>>,
     far: Vec<(MeshId, Aabb)>,
+    /// The prop shapes, for pointing at scenery.
+    library: Arc<PropLibrary>,
+    /// Model-space bounds of every prop shape, `[kind][variant]`.
+    prop_bounds: Vec<Vec<Aabb>>,
     focus: Vec2,
     loaded_radius: f32,
     epoch: u32,
@@ -155,6 +167,14 @@ impl Terrain {
     /// [`Terrain::update`].
     pub fn new(gen: Arc<WorldGen>, config: TerrainConfig) -> Self {
         let library = Arc::new(PropLibrary::new());
+        let prop_bounds = PropKind::ALL
+            .iter()
+            .map(|&kind| {
+                (0..library.variant_count(kind))
+                    .map(|v| library.mesh(kind, v as u8, 0).bounds())
+                    .collect()
+            })
+            .collect();
         let worker_count = if config.worker_threads > 0 {
             config.worker_threads
         } else {
@@ -204,6 +224,8 @@ impl Terrain {
             in_flight: 0,
             far_rx,
             far: Vec::new(),
+            library,
+            prop_bounds,
             focus: Vec2::ZERO,
             loaded_radius: 0.0,
             epoch: 0,
@@ -656,6 +678,98 @@ impl Terrain {
                 next_z += inv_z;
             }
         }
+    }
+
+    /// Bounds of a prop's shape in its own model space, before it is
+    /// scaled, turned and put in place.
+    fn prop_model_bounds(&self, prop: &Prop) -> Aabb {
+        let variants = &self.prop_bounds[prop.kind as usize];
+        variants[prop.variant as usize % variants.len()]
+    }
+
+    /// A box that is sure to contain a prop in the world: its shape's
+    /// bounds, scaled, and widened to a square so that it holds whichever
+    /// way the prop is turned.
+    pub fn prop_bounds(&self, prop: &Prop) -> Aabb {
+        let b = self.prop_model_bounds(prop);
+        let r = b.min.x.abs().max(b.max.x.abs()).max(b.min.z.abs()).max(b.max.z.abs()) * prop.scale;
+        Aabb::new(
+            prop.pos + vec3(-r, b.min.y * prop.scale, -r),
+            prop.pos + vec3(r, b.max.y * prop.scale, r),
+        )
+    }
+
+    /// Finds the nearest piece of scenery a ray passes through before it
+    /// reaches the ground, among those `filter` accepts - for pointing at
+    /// trees, houses and the like. The test is exact: against the triangles
+    /// of each prop's full-detail shape, so a ray through the gap between
+    /// two branches, or over a roof beside its chimney, passes on.
+    pub fn pick_prop(&self, ray: &Ray, max_distance: f32, filter: impl Fn(&Prop) -> bool) -> Option<PropHit> {
+        if ray.dir == Vec3::ZERO {
+            return None;
+        }
+        // Nothing behind the ground counts.
+        let limit = self.raycast(ray, max_distance).map_or(max_distance, |h| h.distance + 0.5);
+        // The chunks the ray passes over, with a margin for props that
+        // overhang a chunk's edge.
+        const MARGIN: f32 = 5.0;
+        let mut coords: Vec<ChunkCoord> = Vec::new();
+        let mut t = 0.0f32;
+        loop {
+            let p = ray.at(t.min(limit));
+            for (dx, dz) in [(0.0, 0.0), (-MARGIN, 0.0), (MARGIN, 0.0), (0.0, -MARGIN), (0.0, MARGIN)] {
+                let c = ChunkCoord::from_world(p.x + dx, p.z + dz);
+                if !coords.contains(&c) {
+                    coords.push(c);
+                }
+            }
+            if t >= limit {
+                break;
+            }
+            t += 8.0;
+        }
+        // Props whose bounding boxes the ray enters, nearest first.
+        let mut candidates: Vec<(f32, &Prop, Ray)> = Vec::new();
+        for coord in coords {
+            let Some(chunk) = self.chunks.get(&coord) else { continue };
+            for prop in chunk.data.props.iter().filter(|p| filter(p)) {
+                // Take the ray into the prop's model space (undoing its
+                // position, scale and turn) with the same parameter, so the
+                // distances that come back are world distances.
+                let (sin, cos) = prop.yaw.sin_cos();
+                let inv = 1.0 / prop.scale.max(1e-6);
+                let local = |v: Vec3| vec3(v.x * cos - v.z * sin, v.y, v.x * sin + v.z * cos) * inv;
+                let local_ray = Ray {
+                    origin: local(ray.origin - prop.pos),
+                    dir: local(ray.dir),
+                };
+                if let Some((near, far)) = local_ray.intersect_aabb(&self.prop_model_bounds(prop)) {
+                    if far >= 0.0 && near <= limit {
+                        candidates.push((near.max(0.0), prop, local_ray));
+                    }
+                }
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut best: Option<PropHit> = None;
+        for (near, prop, local_ray) in candidates {
+            // Nothing further off can beat a hit already in hand.
+            if best.is_some_and(|b| near >= b.distance) {
+                break;
+            }
+            let mesh = self.library.mesh(prop.kind, prop.variant, 0);
+            let corner = |i: u32| Vec3::from_array(mesh.vertices[i as usize].pos);
+            let hit = mesh
+                .indices
+                .chunks_exact(3)
+                .filter_map(|t| local_ray.intersect_triangle(corner(t[0]), corner(t[1]), corner(t[2])))
+                .min_by(|a, b| a.total_cmp(b));
+            if let Some(distance) = hit.filter(|d| *d <= limit && best.is_none_or(|b| *d < b.distance)) {
+                best = Some(PropHit { prop: *prop, distance });
+            }
+        }
+        best
     }
 
     /// Frees every GPU resource held by the terrain.
