@@ -170,6 +170,33 @@ fn lamps_light_the_night() {
     assert!(at(&noon, plain)[2] > at(&noon, plain)[0], "window glass is blue by day");
 }
 
+/// Stars come out at night and only at night.
+#[test]
+fn the_night_sky_has_stars() {
+    let (w, h) = (320, 200);
+    let Some(mut r) = renderer(w, h) else { return };
+    let target = r.create_offscreen_target(w, h);
+    let mut frame = Frame::default();
+    // Looking north and well up, away from the sun and the moon.
+    frame.camera = Camera::look_at(Vec3::ZERO, vec3(0.3, 1.0, -1.0), 50f32.to_radians(), w as f32 / h as f32);
+    // Pixels that stand out from the one a few places to their left.
+    let mut specks = |hours: f32, stars: Option<f32>| {
+        frame.env = Environment::at_time(hours);
+        frame.env.ocean = false;
+        if let Some(s) = stars {
+            frame.env.stars = s;
+        }
+        r.render(target.view(), &frame);
+        let px = r.read_target(&target);
+        let lum = |x: u32, y: u32| pixel(&px, w, x, y)[..3].iter().map(|&c| c as i32).sum::<i32>();
+        (0..h).flat_map(|y| (4..w).map(move |x| (x, y))).filter(|&(x, y)| lum(x, y) - lum(x - 4, y) > 60).count()
+    };
+    let night = specks(0.0, None);
+    assert!((15..2000).contains(&night), "expected a scattering of stars at midnight, counted {night} bright pixels");
+    assert_eq!(specks(12.0, None), 0, "no stars at noon");
+    assert_eq!(specks(0.0, Some(0.0)), 0, "an overcast night has none either");
+}
+
 #[test]
 fn ocean_fills_the_lower_half_of_an_empty_world() {
     let (w, h) = (96, 96);

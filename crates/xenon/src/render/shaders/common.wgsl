@@ -29,8 +29,8 @@ struct Globals {
     // x = wind strength, y = inner radius of the distant terrain,
     // z = viewport width, w = viewport height.
     misc: vec4<f32>,
-    // x = 1 / shadow map size, y = normal offset bias, w = number of point
-    // lights in use.
+    // x = 1 / shadow map size, y = normal offset bias, z = brightness of
+    // the stars, w = number of point lights in use.
     shadow_params: vec4<f32>,
     // The see-through window that keeps the focus visible: xy = its centre
     // in pixels, z = its radius in pixels (0 disables), w = distance from

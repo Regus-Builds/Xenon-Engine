@@ -26,13 +26,13 @@ writing that is:
 |---|---|---|
 | `xenon` unit tests | 100 | no |
 | `tests/world_features.rs` | 5 | no |
-| `tests/gpu_smoke.rs` | 8 | yes (see below) |
+| `tests/gpu_smoke.rs` | 9 | yes (see below) |
 | `sandbox` tests | 14 | 10 of them (see below) |
 | doc tests | 2 | no |
 
 The GPU smoke tests render off-screen and check the pixels: pipelines
 build, a mesh appears over the sky, lamps and self-lit surfaces light the
-night (and not the day), the ocean renders, a skinned character and a
+night (and not the day), stars come out only at night, the ocean renders, a skinned character and a
 four-legged animal render and animate, terrain streams and answers
 queries, and a headless game walks a character to a goal.
 
@@ -47,7 +47,7 @@ a deer bolts from the player, a right click lists the options for the
 ground, scenery, villagers and animals, and choosing one walks, greets or
 describes the thing in the chat box.
 
-If no graphics adapter can be found those eighteen tests print `SKIPPED`
+If no graphics adapter can be found those nineteen tests print `SKIPPED`
 and pass, so that the suite stays usable on bare machines. To make sure
 they really ran on your GPU, turn a missing adapter into a failure and show
 their output:
@@ -114,11 +114,12 @@ times slower. What you should see and can try:
       deeper water blocks you).
 - [ ] **T** fast-forwards the clock through sunset, night and sunrise;
       shadows swing round and fade out at night.
-- [ ] Press **]** until the clock reads about 21:00. Most cottage windows
-      glow, the lamp posts in the square are lit and throw warm pools of
-      light on the cobbles, the well and anyone standing near them. The
-      glow comes on gradually at dusk and nothing flickers or pops as you
-      walk away from the square and back.
+- [ ] Press **]** until the clock reads about 21:00. The sky is full of
+      steady (not shimmering) stars, most cottage windows glow, and the
+      lamp posts in the square are lit and throw warm pools of light on
+      the cobbles, the well and anyone standing near them. The glow comes
+      on gradually at dusk and nothing flickers or pops as you walk away
+      from the square and back.
 - [ ] **F3** shows statistics. While running across country, "missing"
       chunks should stay near zero and there should be no visible holes;
       distant mountains remain visible beyond the detailed area.

@@ -77,6 +77,9 @@ precision even with a horizon kilometres away.
   shader, and one about to drop out of that set is dimmed first, so lights
   never pop as you walk. `Terrain::collect` adds one for every lamp post
   within reach once the lamps are lit (`PropKind::light`).
+- **Stars** are drawn by the sky shader from a hash of the view direction
+  (`Environment::stars`); each is at least a pixel wide so they do not
+  shimmer when the camera turns.
 - **Reveal window**: world geometry between the camera and the focus is
   discarded inside a dithered circle (`Frame::reveal_radius`), so the
   player is never hidden.

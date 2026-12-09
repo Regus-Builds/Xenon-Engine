@@ -1269,7 +1269,12 @@ impl Renderer {
             water_deep: v4(env.water_deep_color, env.water_depth_falloff),
             focus: v4(frame.focus, radius),
             misc: [env.wind, frame.far_inner_radius, self.width as f32, self.height as f32],
-            shadow_params: [1.0 / shadow_size, texel * 1.6, 0.0, lights.len() as f32],
+            shadow_params: [
+                1.0 / shadow_size,
+                texel * 1.6,
+                env.stars.clamp(0.0, 1.0),
+                lights.len() as f32,
+            ],
             reveal,
             lamp: v4(env.lamp_color, env.lamp_strength.clamp(0.0, 1.0)),
             light_pos,

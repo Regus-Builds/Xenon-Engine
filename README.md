@@ -89,8 +89,9 @@ configuration in this repository; everything runs locally.
 - Flat-shaded low-poly look with soft blended ground colours.
 - Sun shadows, distance fog, an animated ocean and rivers, wind-swayed
   foliage, a day/night cycle, 4x MSAA.
-- After dark, lamp posts and cottage windows glow and lamps cast pools of
-  light: up to 16 point lights a frame, plus self-lit surfaces.
+- After dark the stars come out, lamp posts and cottage windows glow and
+  lamps cast pools of light: up to 16 point lights a frame, plus self-lit
+  surfaces.
 - A see-through window that stops trees and roofs hiding the player.
 - A 2D layer for HUDs (text, rectangles, images) and a 3D immediate layer
   for markers.

@@ -52,6 +52,8 @@ pub struct Environment {
     pub lamp_color: Vec3,
     /// How far the lamps are lit: 0 by day, 1 after dark.
     pub lamp_strength: f32,
+    /// Brightness of the stars: 0 by day, 1 on a dark night.
+    pub stars: f32,
 }
 
 fn lin(c: Color) -> Vec3 {
@@ -118,6 +120,7 @@ impl Environment {
             shadow_distance: 110.0,
             lamp_color: vec3(1.0, 0.69, 0.3) * 1.12,
             lamp_strength: lamps,
+            stars: night,
         }
     }
 }
@@ -341,6 +344,10 @@ mod tests {
         }
         assert!(Environment::at_time(18.0).lamp_strength > 0.5);
         assert!(Environment::at_time(12.0).lamp_color.max_element() > 0.5);
+        // The stars need it darker still: none until the sun has set.
+        assert_eq!(Environment::at_time(12.0).stars, 0.0);
+        assert_eq!(Environment::at_time(17.9).stars, 0.0);
+        assert_eq!(Environment::at_time(0.0).stars, 1.0);
     }
 
     #[test]
