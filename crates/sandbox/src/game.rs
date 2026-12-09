@@ -481,7 +481,9 @@ impl Sandbox {
             }
         }
 
-        if self.show_minimap {
+        // The world map takes over the screen; the other overlays wait.
+        let map_open = self.show_map;
+        if self.show_minimap && !map_open {
             self.hud.draw_minimap(
                 ui,
                 scale,
@@ -497,7 +499,7 @@ impl Sandbox {
         if self.player.mover.running {
             lines.push("Running (R to walk)".into());
         }
-        if self.show_debug {
+        if self.show_debug && !map_open {
             let t = self.terrain.stats();
             let r = engine.renderer.stats();
             lines.push(format!("adapter: {}", engine.renderer.gpu().adapter_summary()));
@@ -526,9 +528,11 @@ impl Sandbox {
                 self.terrain.config().view_distance
             ));
         }
-        Hud::text_panel(ui, 10.0 * scale, 10.0 * scale, scale, &lines);
+        let below_status = Hud::text_panel(ui, 10.0 * scale, 10.0 * scale, scale, &lines) + 8.0 * scale;
 
-        if self.show_help {
+        if map_open {
+            // Its own "Press M to close" is all the help needed.
+        } else if self.show_help {
             let help: Vec<String> = [
                 "Left click      walk to a tile (Shift: run)",
                 "W A S D         walk relative to the camera",
@@ -545,7 +549,7 @@ impl Sandbox {
             .iter()
             .map(|s| s.to_string())
             .collect();
-            Hud::text_panel(ui, 10.0 * scale, 60.0 * scale, scale, &help);
+            Hud::text_panel(ui, 10.0 * scale, below_status, scale, &help);
         } else {
             let hint = "F1 help";
             let w = Ui::measure_text(hint, scale).x;

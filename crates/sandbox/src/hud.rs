@@ -179,7 +179,7 @@ impl Hud {
     /// Draws the whole-world map over the middle of the screen.
     pub fn draw_world_map(&self, ui: &mut Ui, scale: f32, world_tiles: Vec2, player: Vec3, title: &str) {
         let screen = ui.screen;
-        ui.rect(0.0, 0.0, screen.x, screen.y, rgba(0, 0, 0, 150));
+        ui.rect(0.0, 0.0, screen.x, screen.y, rgba(0, 0, 0, 205));
         let margin = 60.0 * scale;
         let fit = ((screen.x - margin * 2.0) / self.world_map_size.x).min((screen.y - margin * 2.0) / self.world_map_size.y);
         let size = self.world_map_size * fit;
@@ -199,14 +199,17 @@ impl Hud {
     }
 
     /// A translucent panel of text lines anchored at its top-left corner.
-    pub fn text_panel(ui: &mut Ui, x: f32, y: f32, scale: f32, lines: &[String]) {
+    /// Returns the y coordinate of its bottom edge.
+    pub fn text_panel(ui: &mut Ui, x: f32, y: f32, scale: f32, lines: &[String]) -> f32 {
         let line_h = 10.0 * scale;
         let width = lines.iter().map(|l| Ui::measure_text(l, scale).x).fold(0.0, f32::max);
         let pad = 6.0 * scale;
-        ui.rect(x, y, width + pad * 2.0, lines.len() as f32 * line_h + pad * 2.0 - 2.0 * scale, PANEL);
+        let height = lines.len() as f32 * line_h + pad * 2.0 - 2.0 * scale;
+        ui.rect(x, y, width + pad * 2.0, height, PANEL);
         for (i, line) in lines.iter().enumerate() {
             ui.text(x + pad, y + pad + i as f32 * line_h, line, scale, TEXT);
         }
+        y + height
     }
 
     pub fn destroy(&mut self, renderer: &mut Renderer) {

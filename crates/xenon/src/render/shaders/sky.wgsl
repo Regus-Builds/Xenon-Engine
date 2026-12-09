@@ -20,5 +20,9 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // The sun's disc.
     let s = dot(dir, G.sun_dir.xyz);
     c += G.sun_color.rgb * smoothstep(0.9993, 0.9996, s) * 1.5;
+    // Half a display step of noise, added in display space, breaks up the
+    // bands a smooth gradient otherwise shows in eight bits (worst at dusk).
+    let noise = (hash21(floor(in.clip.xy)) - 0.5) / 255.0;
+    c = pow(max(pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)) + noise, vec3<f32>(0.0)), vec3<f32>(2.2));
     return vec4<f32>(c, 1.0);
 }

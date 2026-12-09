@@ -182,4 +182,7 @@ These are not bugs to report - they are simply not built yet:
   seams where chunks of different detail meet.
 - Everything has only been run on a software renderer so far (see above),
   so real-GPU behaviour - driver quirks, high-DPI scaling, vsync pacing -
-  is untested until you run it.
+  is untested until you run it. The window itself has been exercised on a
+  virtual X11 display with real key, click, drag and scroll events (walking,
+  the overlays, the camera, screenshots and quitting all responded), but
+  never on Wayland, Windows or macOS.
