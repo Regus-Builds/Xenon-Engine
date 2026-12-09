@@ -11,6 +11,7 @@
 
 use super::biome::{classify, Biome};
 use super::chunk::{Prop, Tile};
+use super::features::{Features, Settlement, Survey};
 use super::gen::WorldGen;
 use super::ChunkCoord;
 use crate::color::{hex, Color};
@@ -51,6 +52,7 @@ pub struct Overview {
     heights: Vec<f32>,
     biomes: Vec<u8>,
     colors: Vec<[u8; 3]>,
+    features: Features,
 }
 
 impl Overview {
@@ -64,6 +66,7 @@ impl Overview {
             heights: Vec::new(),
             biomes: Vec::new(),
             colors: Vec::new(),
+            features: Features::default(),
         }
     }
 
@@ -119,6 +122,23 @@ impl Overview {
             }
         });
 
+        // With the survey in hand, plan rivers, settlements and roads.
+        let features = Features::plan(
+            &Survey {
+                step,
+                nx,
+                nz,
+                sea,
+                heights: &heights,
+                biomes: &biomes,
+            },
+            cfg,
+        );
+        // Rivers show on the map and on the distant terrain.
+        for &c in &features.river_cells {
+            colors[c as usize] = [0x4a, 0x90, 0xbe];
+        }
+
         Overview {
             step,
             nx,
@@ -127,7 +147,18 @@ impl Overview {
             heights,
             biomes,
             colors,
+            features,
         }
+    }
+
+    /// The settlements planned for this world; the first is the largest.
+    pub fn settlements(&self) -> &[Settlement] {
+        self.features.settlements()
+    }
+
+    /// Number of overview cells crossed by rivers.
+    pub fn river_cell_count(&self) -> usize {
+        self.features.river_cells.len()
     }
 
     /// Tiles between neighbouring samples.
@@ -198,36 +229,74 @@ impl Overview {
                 out[o + 3] = 255;
             }
         }
+        // Roads and settlements are drawn over the relief.
+        let mut put = |ix: i64, iz: i64, c: [u8; 3]| {
+            if ix >= 0 && iz >= 0 && (ix as usize) < self.nx && (iz as usize) < self.nz {
+                let o = (iz as usize * self.nx + ix as usize) * 4;
+                out[o..o + 3].copy_from_slice(&c);
+            }
+        };
+        for &c in &self.features.road_cells {
+            put((c as usize % self.nx) as i64, (c as usize / self.nx) as i64, [0xc8, 0xa8, 0x70]);
+        }
+        for s in self.features.settlements() {
+            let (cx, cz) = ((s.center.x / self.step) as i64, (s.center.y / self.step) as i64);
+            let r = ((s.radius / self.step as f32).round() as i64).clamp(1, 3);
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    let edge = dx.abs() == r || dz.abs() == r;
+                    put(cx + dx, cz + dz, if edge { [0x2a, 0x1c, 0x12] } else { [0xd8, 0x5a, 0x3a] });
+                }
+            }
+        }
         (self.nx as u32, self.nz as u32, out)
     }
 
     /// Applies planned features (rivers, roads, settlements) to the raw
     /// terrain height at a world position.
     #[inline]
-    pub fn modify_height(&self, _x: f32, _z: f32, base: f32) -> Modified {
-        Modified {
-            height: base,
-            water: None,
-            flags: 0,
+    pub fn modify_height(&self, x: f32, z: f32, base: f32) -> Modified {
+        if self.features.is_empty() {
+            return Modified {
+                height: base,
+                water: None,
+                flags: 0,
+            };
+        }
+        let (height, water, flags) = self.features.modify(x, z, base);
+        Modified { height, water, flags }
+    }
+
+    /// Ground colour of a tile whose corners share the given feature bits.
+    pub(crate) fn tile_color(&self, feature: u8, natural: Color, tx: i32, tz: i32, seed: u32) -> Color {
+        if feature == 0 {
+            natural
+        } else {
+            self.features.tile_color(feature, natural, tx, tz, seed)
         }
     }
 
     /// Updates a tile according to the feature bits shared by its corners.
-    pub(crate) fn apply_tile_feature(&self, _feature: u8, _tile: &mut Tile, _tx: i32, _tz: i32, _seed: u32) {}
+    pub(crate) fn apply_tile_feature(&self, feature: u8, tile: &mut Tile) {
+        if feature != 0 {
+            self.features.apply_to_tile(feature, tile);
+        }
+    }
 
     /// Adds settlement buildings and furniture that fall inside a chunk.
     pub(crate) fn place_structures(
         &self,
-        _coord: ChunkCoord,
-        _tiles: &mut [Tile],
-        _props: &mut Vec<Prop>,
-        _height_at: &dyn Fn(f32, f32) -> f32,
+        coord: ChunkCoord,
+        tiles: &mut [Tile],
+        props: &mut Vec<Prop>,
+        height_at: &dyn Fn(f32, f32) -> f32,
     ) {
+        self.features.place_structures(coord, tiles, props, height_at);
     }
 
     /// A good starting tile, if the plan has one (the main village square).
     pub fn preferred_spawn(&self) -> Option<IVec2> {
-        None
+        self.features.preferred_spawn()
     }
 }
 

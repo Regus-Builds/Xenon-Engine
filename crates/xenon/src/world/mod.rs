@@ -20,6 +20,7 @@
 pub mod biome;
 pub mod chunk;
 pub mod far;
+pub mod features;
 pub mod gen;
 pub mod mesher;
 pub mod nav;

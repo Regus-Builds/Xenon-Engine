@@ -48,10 +48,13 @@ pub enum PropKind {
     LampPost,
     MarketStall,
     Signpost,
+    /// A cottage. Its footprint depends on the variant; see
+    /// [`house_footprint`].
+    House,
 }
 
 impl PropKind {
-    pub const COUNT: usize = 30;
+    pub const COUNT: usize = 31;
 
     pub const ALL: [PropKind; PropKind::COUNT] = [
         PropKind::Oak,
@@ -84,6 +87,7 @@ impl PropKind {
         PropKind::LampPost,
         PropKind::MarketStall,
         PropKind::Signpost,
+        PropKind::House,
     ];
 
     pub fn name(self) -> &'static str {
@@ -118,6 +122,7 @@ impl PropKind {
             PropKind::LampPost => "Lamp post",
             PropKind::MarketStall => "Market stall",
             PropKind::Signpost => "Signpost",
+            PropKind::House => "House",
         }
     }
 
@@ -233,9 +238,9 @@ impl PropLibrary {
             for v in 0..Self::VARIANTS {
                 let seed = hash_u32((kind as u32) << 8 | v as u32).wrapping_add(0x51ed_270b);
                 variants.push([
-                    build_prop(kind, seed, 0),
-                    build_prop(kind, seed, 1),
-                    build_prop(kind, seed, 2),
+                    build_variant(kind, v, seed, 0),
+                    build_variant(kind, v, seed, 1),
+                    build_variant(kind, v, seed, 2),
                 ]);
             }
             meshes.push(variants);
@@ -265,6 +270,18 @@ impl Default for PropLibrary {
 /// Builds one prop mesh. Local space: origin on the ground, Y up, one unit =
 /// one tile (a person is about 1.8 units tall).
 pub fn build_prop(kind: PropKind, seed: u32, lod: usize) -> Mesh {
+    build_variant(kind, seed as usize % PropLibrary::VARIANTS, seed, lod)
+}
+
+/// Footprint of a house variant in tiles: width (along the roof ridge, X)
+/// and depth (Z). The door is in the middle of the `+Z` side.
+pub fn house_footprint(variant: u8) -> IVec2 {
+    const SIZES: [(i32, i32); PropLibrary::VARIANTS] = [(5, 4), (6, 4), (5, 5), (7, 5), (4, 4), (6, 5)];
+    let (w, d) = SIZES[variant as usize % SIZES.len()];
+    ivec2(w, d)
+}
+
+fn build_variant(kind: PropKind, variant: usize, seed: u32, lod: usize) -> Mesh {
     let mut b = MeshBuilder::new();
     b.jitter_seed(seed);
     let mut r = Rng::new(seed as u64);
@@ -299,6 +316,7 @@ pub fn build_prop(kind: PropKind, seed: u32, lod: usize) -> Mesh {
         PropKind::LampPost => lamp_post(&mut b),
         PropKind::MarketStall => market_stall(&mut b, &mut r),
         PropKind::Signpost => signpost(&mut b),
+        PropKind::House => house(&mut b, &mut r, variant, lod),
     }
     b.build()
 }
@@ -958,6 +976,71 @@ fn signpost(b: &mut MeshBuilder) {
     b.color(WOOD).jitter(0.06);
     b.cuboid(vec3(-0.05, 1.25, -0.03), vec3(0.75, 1.55, 0.03));
     b.cuboid(vec3(-0.7, 0.9, -0.03), vec3(0.05, 1.18, 0.03));
+}
+
+fn house(b: &mut MeshBuilder, r: &mut Rng, variant: usize, lod: usize) {
+    const WALLS: [u32; 6] = [0xd8cfb8, 0xb9a98a, 0x9f9a8e, 0xcdbb9c, 0x8f7050, 0xe2dacb];
+    const ROOFS: [u32; 6] = [0x8f3d2b, 0x5e4a38, 0x4c5b6b, 0xb38d3c, 0x6e3232, 0x41603f];
+    let size = house_footprint(variant as u8);
+    // Leave a strip of ground between the walls and the edge of the
+    // footprint so neighbouring tiles do not look walled-in.
+    let hw = size.x as f32 * 0.5 - 0.4;
+    let hd = size.y as f32 * 0.5 - 0.4;
+    let wall_top = r.range(2.7, 3.2);
+    let rise = hd * r.range(0.75, 0.95);
+    let wall = hex(WALLS[variant % WALLS.len()]);
+    let roof = hex(ROOFS[(variant + r.below(2) as usize * 3) % ROOFS.len()]);
+
+    // Stone footing, sunk into the ground so slopes never show a gap.
+    b.color(STONE.scale(0.85)).jitter(0.08);
+    b.cuboid(vec3(-hw - 0.06, -0.9, -hd - 0.06), vec3(hw + 0.06, 0.3, hd + 0.06));
+    b.color(wall).jitter(0.035);
+    b.cuboid(vec3(-hw, 0.3, -hd), vec3(hw, wall_top, hd));
+    // Gable ends: fill the triangle under the roof.
+    for x in [-hw, hw] {
+        let (a, c) = (vec3(x, wall_top, -hd), vec3(x, wall_top, hd));
+        let top = vec3(x, wall_top + rise * 0.97, 0.0);
+        if x < 0.0 {
+            b.tri(a, c, top);
+        } else {
+            b.tri(c, a, top);
+        }
+    }
+    b.color(roof).jitter(0.05);
+    b.gable_roof(vec2(-hw, -hd), vec2(hw, hd), wall_top - 0.05, rise + 0.05, 0.35);
+
+    if lod < 2 {
+        // Door, in the middle of the front.
+        b.color(WOOD_DARK).jitter(0.04);
+        b.cuboid(vec3(-0.5, 0.2, hd - 0.02), vec3(0.5, 2.15, hd + 0.07));
+        b.color(STONE).jitter(0.05);
+        b.cuboid(vec3(-0.75, 0.0, hd), vec3(0.75, 0.22, hd + 0.55));
+        // Chimney.
+        let cx = hw * r.range(0.3, 0.7) * if r.chance(0.5) { 1.0 } else { -1.0 };
+        b.color(STONE.scale(0.9)).jitter(0.07);
+        b.cuboid(vec3(cx - 0.3, wall_top, -hd * 0.5 - 0.3), vec3(cx + 0.3, wall_top + rise + 0.75, -hd * 0.5 + 0.3));
+    }
+    if lod == 0 {
+        // Windows either side of the door and on the back wall.
+        let glass = hex(0x34506a);
+        let frame = WOOD_DARK;
+        let window = |b: &mut MeshBuilder, x: f32, z: f32, out: f32| {
+            b.color(frame).jitter(0.03);
+            b.cuboid(vec3(x - 0.42, 1.25, z - 0.03 + out * 0.5), vec3(x + 0.42, 2.1, z + 0.03 + out * 0.5));
+            b.color(glass).jitter(0.02);
+            b.cuboid(vec3(x - 0.33, 1.33, z - 0.03 + out), vec3(x + 0.33, 2.02, z + 0.03 + out));
+        };
+        let wx = (hw - 0.9).max(1.2);
+        window(b, -wx, hd, 0.04);
+        window(b, wx, hd, 0.04);
+        window(b, -wx * 0.5, -hd, -0.04);
+        window(b, wx * 0.5, -hd, -0.04);
+        // Timber posts at the corners.
+        b.color(WOOD_DARK).jitter(0.04);
+        for (x, z) in [(-hw, -hd), (hw, -hd), (-hw, hd), (hw, hd)] {
+            b.cuboid(vec3(x - 0.09, 0.3, z - 0.09), vec3(x + 0.09, wall_top, z + 0.09));
+        }
+    }
 }
 
 #[cfg(test)]

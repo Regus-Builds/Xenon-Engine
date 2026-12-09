@@ -313,10 +313,11 @@ impl WorldGen {
                 let climate = self.dithered_climate(wtx as f32 + 0.5, wtz as f32 + 0.5, center);
                 let biome = classify(climate, center - sea, c);
                 let slope = hi - lo;
-                let color = self.ground_color(biome, wtx, wtz, center, slope);
                 // A feature (road, river bed, ...) applies when all four
-                // corners agree, so overlays keep clean edges.
+                // corners agree.
                 let f = feature[i] & feature[i + 1] & feature[i + nv] & feature[i + nv + 1];
+                let color = self.ground_color(biome, wtx, wtz, center, slope);
+                let color = self.overview.tile_color(f, color, wtx, wtz, self.seeds.tiles);
                 pad_tiles.push(PadTile {
                     biome,
                     color,
@@ -385,8 +386,7 @@ impl WorldGen {
                 if pt.slope > MAX_WALKABLE_SLOPE {
                     tile.flags |= flags::STEEP | flags::BLOCKED;
                 }
-                self.overview
-                    .apply_tile_feature(pt.feature, &mut tile, wtx, wtz, self.seeds.tiles);
+                self.overview.apply_tile_feature(pt.feature, &mut tile);
 
                 // Scenery.
                 let open = tile.flags & (flags::WATER | flags::ROAD | flags::SETTLEMENT) == 0

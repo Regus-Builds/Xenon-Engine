@@ -3,7 +3,7 @@ name = "xenon"
 description = "A low-poly 3D game engine with third-person characters and large, finite procedural worlds."
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
