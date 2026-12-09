@@ -46,6 +46,12 @@ pub struct Environment {
     pub shadow_strength: f32,
     /// Radius around the focus point that receives shadows.
     pub shadow_distance: f32,
+    /// Colour self-lit surfaces (see
+    /// [`MeshBuilder::glow`](crate::mesh::MeshBuilder::glow)) take on once
+    /// the lamps are lit, and the colour scenery lights shine with.
+    pub lamp_color: Vec3,
+    /// How far the lamps are lit: 0 by day, 1 after dark.
+    pub lamp_strength: f32,
 }
 
 fn lin(c: Color) -> Vec3 {
@@ -83,6 +89,9 @@ impl Environment {
         // Direct light dims to nothing as the sun crosses the horizon, which
         // hides the hand-over from sunlight to moonlight.
         let horizon_fade = smoothstep(0.0, 0.1, elevation.abs());
+        // Lamps come on as the sun nears the horizon and go out a little
+        // after it has risen.
+        let lamps = smoothstep(0.16, -0.04, elevation);
 
         Environment {
             sun_direction: light_dir,
@@ -107,8 +116,23 @@ impl Environment {
             wind: 0.09,
             shadow_strength: smoothstep(0.02, 0.2, elevation.abs()) * lerp(0.55, 0.9, day),
             shadow_distance: 110.0,
+            lamp_color: vec3(1.0, 0.69, 0.3) * 1.12,
+            lamp_strength: lamps,
         }
     }
+}
+
+/// The most point lights that shine in one frame; see [`Frame::add_light`].
+pub const MAX_LIGHTS: usize = 16;
+
+/// A small light without shadows: a lamp, a torch, a camp fire.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLight {
+    pub position: Vec3,
+    /// Linear colour; brighter than 1 is fine.
+    pub color: Vec3,
+    /// Distance at which the light has faded to nothing.
+    pub radius: f32,
 }
 
 /// A static mesh drawn with its own transform.
@@ -148,6 +172,7 @@ pub struct Frame {
     /// focus. Zero (the default) disables it; around 0.15 suits a
     /// third-person camera.
     pub reveal_radius: f32,
+    pub(crate) lights: Vec<PointLight>,
     pub(crate) world: Vec<MeshId>,
     pub(crate) shadow_world: Vec<MeshId>,
     pub(crate) far: Vec<MeshId>,
@@ -170,6 +195,7 @@ impl Default for Frame {
             focus: Vec3::ZERO,
             far_inner_radius: 0.0,
             reveal_radius: 0.0,
+            lights: Vec::new(),
             world: Vec::new(),
             shadow_world: Vec::new(),
             far: Vec::new(),
@@ -186,6 +212,7 @@ impl Default for Frame {
 impl Frame {
     /// Empties every draw list (keeps camera and environment).
     pub fn clear(&mut self) {
+        self.lights.clear();
         self.world.clear();
         self.shadow_world.clear();
         self.far.clear();
@@ -195,6 +222,21 @@ impl Frame {
         self.bones.clear();
         self.immediate.clear();
         self.ui.clear();
+    }
+
+    /// Adds a point light for this frame. Any number may be added; the
+    /// [`MAX_LIGHTS`] nearest the focus shine, and one about to drop out of
+    /// that set dims first, so walking through a town never makes a light
+    /// pop.
+    pub fn add_light(&mut self, light: PointLight) {
+        if light.radius > 0.0 && light.color.max_element() > 0.0 {
+            self.lights.push(light);
+        }
+    }
+
+    /// Lights added so far this frame.
+    pub fn lights(&self) -> &[PointLight] {
+        &self.lights
     }
 
     /// Draws a mesh whose vertices are already in world space (terrain
@@ -278,6 +320,40 @@ mod tests {
         assert!(noon.sun_color.length() > midnight.sun_color.length() * 3.0);
         assert!(noon.sky_zenith.length() > midnight.sky_zenith.length() * 3.0);
         assert_eq!(Environment::at_time(36.0), noon);
+    }
+
+    #[test]
+    fn lamps_are_lit_from_dusk_to_dawn() {
+        for h in [8.0, 10.0, 12.0, 14.0, 16.0] {
+            assert_eq!(Environment::at_time(h).lamp_strength, 0.0, "{h}h");
+        }
+        for h in [19.0, 22.0, 0.0, 3.0, 5.0] {
+            assert_eq!(Environment::at_time(h).lamp_strength, 1.0, "{h}h");
+        }
+        // They come on gradually, before it is fully dark.
+        let mut prev = Environment::at_time(16.0).lamp_strength;
+        let mut t = 16.0;
+        while t < 19.0 {
+            t += 0.05;
+            let e = Environment::at_time(t);
+            assert!(e.lamp_strength >= prev && e.lamp_strength - prev < 0.2, "{t}h");
+            prev = e.lamp_strength;
+        }
+        assert!(Environment::at_time(18.0).lamp_strength > 0.5);
+        assert!(Environment::at_time(12.0).lamp_color.max_element() > 0.5);
+    }
+
+    #[test]
+    fn lights_are_collected_and_cleared() {
+        let mut f = Frame::default();
+        let light = PointLight { position: Vec3::Y, color: Vec3::ONE, radius: 5.0 };
+        f.add_light(light);
+        // Lights that cannot shine are dropped at the door.
+        f.add_light(PointLight { radius: 0.0, ..light });
+        f.add_light(PointLight { color: Vec3::ZERO, ..light });
+        assert_eq!(f.lights(), &[light]);
+        f.clear();
+        assert!(f.lights().is_empty());
     }
 
     #[test]

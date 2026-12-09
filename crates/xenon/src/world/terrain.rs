@@ -13,7 +13,7 @@ use super::nav::{self, Path, PathOptions};
 use super::props::{PropKind, PropLibrary};
 use super::{ChunkCoord, CHUNK_SIZE, CHUNK_SIZE_F, LOD_COUNT};
 use crate::math::*;
-use crate::render::{Frame, MeshId, Renderer};
+use crate::render::{Frame, MeshId, PointLight, Renderer};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -88,7 +88,14 @@ struct Loaded {
     water: Option<MeshId>,
     bounds: Aabb,
     remeshing: bool,
+    /// Position and reach of every light the chunk's scenery sheds after
+    /// dark.
+    lights: Vec<(Vec3, f32)>,
 }
+
+/// Scenery lights farther than this from the focus are not worth sending
+/// to the renderer.
+const LIGHT_REACH: f32 = 120.0;
 
 /// Where a ray met the terrain.
 #[derive(Clone, Copy, Debug)]
@@ -322,7 +329,17 @@ impl Terrain {
             }
             let mesh = renderer.create_mesh(&done.mesh.opaque);
             let water = renderer.create_mesh(&done.mesh.water);
+            let lights = done
+                .data
+                .props
+                .iter()
+                .filter_map(|p| {
+                    let (height, reach) = p.kind.light()?;
+                    Some((p.pos + Vec3::Y * height * p.scale, reach * p.scale))
+                })
+                .collect();
             let loaded = Loaded {
+                lights,
                 data: done.data,
                 lod: done.lod,
                 epoch: done.epoch,
@@ -484,6 +501,19 @@ impl Terrain {
         visible.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, mesh) in visible {
             frame.draw_world_mesh(mesh);
+        }
+
+        // Lamp posts and the like shine once the lamps are lit.
+        let lamp = frame.env.lamp_color * frame.env.lamp_strength;
+        if lamp.max_element() > 0.0 {
+            for (coord, c) in &self.chunks {
+                if c.lights.is_empty() || c.lod > 1 || chunk_distance(*coord, shadow_focus) > LIGHT_REACH {
+                    continue;
+                }
+                for &(position, radius) in &c.lights {
+                    frame.add_light(PointLight { position, color: lamp, radius });
+                }
+            }
         }
 
         // The distant terrain starts where the fully loaded chunks end.

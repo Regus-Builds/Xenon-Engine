@@ -24,28 +24,30 @@ writing that is:
 
 | Suite | Tests | Needs a GPU? |
 |---|---|---|
-| `xenon` unit tests | 93 | no |
+| `xenon` unit tests | 100 | no |
 | `tests/world_features.rs` | 5 | no |
-| `tests/gpu_smoke.rs` | 7 | yes (see below) |
+| `tests/gpu_smoke.rs` | 8 | yes (see below) |
 | `sandbox` tests | 14 | 10 of them (see below) |
 | doc tests | 2 | no |
 
 The GPU smoke tests render off-screen and check the pixels: pipelines
-build, a mesh appears over the sky, the ocean renders, a skinned character
-and a four-legged animal render and animate, terrain streams and answers
+build, a mesh appears over the sky, lamps and self-lit surfaces light the
+night (and not the day), the ocean renders, a skinned character and a
+four-legged animal render and animate, terrain streams and answers
 queries, and a headless game walks a character to a goal.
 
 Ten of the sandbox tests start the whole demo without a window and play it
 with synthetic mouse and keyboard input: the player spawns in a village, a click
 on the ground walks there, WASD walks and stops, a minimap click sets a
 route, the overlays toggle and Escape closes the map before quitting, the
-clock runs and can be changed (and noon is brighter than night),
+clock runs and can be changed (noon is brighter than night, and the
+village lamps are lit only after dark),
 villagers wander and wave back when clicked, herds graze and wander while
 a deer bolts from the player, a right click lists the options for the
 ground, scenery, villagers and animals, and choosing one walks, greets or
 describes the thing in the chat box.
 
-If no graphics adapter can be found those seventeen tests print `SKIPPED`
+If no graphics adapter can be found those eighteen tests print `SKIPPED`
 and pass, so that the suite stays usable on bare machines. To make sure
 they really ran on your GPU, turn a missing adapter into a failure and show
 their output:
@@ -112,6 +114,11 @@ times slower. What you should see and can try:
       deeper water blocks you).
 - [ ] **T** fast-forwards the clock through sunset, night and sunrise;
       shadows swing round and fade out at night.
+- [ ] Press **]** until the clock reads about 21:00. Most cottage windows
+      glow, the lamp posts in the square are lit and throw warm pools of
+      light on the cobbles, the well and anyone standing near them. The
+      glow comes on gradually at dusk and nothing flickers or pops as you
+      walk away from the square and back.
 - [ ] **F3** shows statistics. While running across country, "missing"
       chunks should stay near zero and there should be no visible holes;
       distant mountains remain visible beyond the detailed area.
@@ -203,6 +210,8 @@ These are not bugs to report - they are simply not built yet:
   hunting or combat, and animals and people walk through one another.
 - Level-of-detail changes pop rather than fade, and cliffs can show small
   seams where chunks of different detail meet.
+- Lamps cast no shadows, do not light the water, and only the sixteen
+  nearest the player light their surroundings (the rest still glow).
 - Everything has only been run on a software renderer so far (see above),
   so real-GPU behaviour - driver quirks, high-DPI scaling, vsync pacing -
   is untested until you run it. The window itself has been exercised on a

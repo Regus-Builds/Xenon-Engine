@@ -54,7 +54,8 @@ precision even with a horizon kilometres away.
 ## Rendering details
 
 - **Vertices** are 20 bytes: position, a packed normal whose fourth byte is
-  a wind-sway weight, and an sRGB colour. There are no textures on world
+  a wind-sway weight, and an sRGB colour whose alpha says how self-lit the
+  surface is. There are no textures on world
   geometry - the look comes from vertex colours and flat shading (faces own
   their vertices, so each has a single normal).
 - **Chunks are single draw calls.** Scenery is baked into the chunk's
@@ -67,6 +68,15 @@ precision even with a horizon kilometres away.
   shimmer procedurally and fades the sea bed with depth.
 - **Fog** blends towards the horizon colour of the sky, so distant terrain
   melts into it.
+- **Night lights** come in two parts. Faces built with
+  `MeshBuilder::glow` (lamp glass, window panes) fade from their daytime
+  colour to `Environment::lamp_color` as `lamp_strength` rises at dusk;
+  that costs nothing, so every lit window to the horizon shows.
+  `Frame::add_light` adds shadowless point lights that fall off to nothing
+  at their radius; the `MAX_LIGHTS` (16) nearest the focus are sent to the
+  shader, and one about to drop out of that set is dimmed first, so lights
+  never pop as you walk. `Terrain::collect` adds one for every lamp post
+  within reach once the lamps are lit (`PropKind::light`).
 - **Reveal window**: world geometry between the camera and the focus is
   discarded inside a dithered circle (`Frame::reveal_radius`), so the
   player is never hidden.

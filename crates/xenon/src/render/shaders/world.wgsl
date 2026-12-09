@@ -3,6 +3,8 @@ struct VsOut {
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
+    // How much of the surface is self-lit (lamp glass, windows).
+    @location(3) glow: f32,
 };
 
 @vertex
@@ -14,6 +16,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.world_pos = world;
     out.normal = (model * vec4<f32>(in.normal.xyz, 0.0)).xyz;
     out.color = srgb_to_linear(in.color.rgb) * in.tint.rgb;
+    out.glow = 1.0 - in.color.a;
     return out;
 }
 
@@ -21,6 +24,8 @@ fn lit(in: VsOut) -> vec4<f32> {
     let n = normalize(in.normal);
     let albedo = underwater(in.color, in.world_pos);
     var c = shade(albedo, n, in.world_pos);
+    // Self-lit surfaces turn the colour of lamplight as the lamps come on.
+    c = mix(c, G.lamp.rgb, in.glow * G.lamp.a);
     c = apply_fog(c, in.world_pos);
     return vec4<f32>(c, 1.0);
 }

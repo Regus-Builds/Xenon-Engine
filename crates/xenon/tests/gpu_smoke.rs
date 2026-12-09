@@ -16,7 +16,7 @@ use xenon::color::hex;
 use xenon::creature::{self, build_quadruped, quadruped_rig, QuadrupedStyle};
 use xenon::math::*;
 use xenon::mesh::MeshBuilder;
-use xenon::render::{Environment, Frame, Gpu, Renderer, RendererConfig, TargetFormat};
+use xenon::render::{Environment, Frame, Gpu, PointLight, Renderer, RendererConfig, TargetFormat, MAX_LIGHTS};
 use xenon::world::nav::PathOptions;
 use xenon::world::{ChunkCoord, Terrain, TerrainConfig, WorldConfig, WorldGen};
 
@@ -99,6 +99,75 @@ fn draws_a_mesh_over_the_sky() {
     r.render(target.view(), &frame);
     let gone = r.read_target(&target);
     assert!(!differs(pixel(&gone, w, w / 2, h / 2), sky, 3));
+}
+
+/// After dark, self-lit surfaces take on the lamp colour and point lights
+/// pool on whatever is near them; by day neither shows.
+#[test]
+fn lamps_light_the_night() {
+    let (w, h) = (200, 150);
+    let Some(mut r) = renderer(w, h) else { return };
+    let target = r.create_offscreen_target(w, h);
+
+    let mut b = MeshBuilder::new();
+    b.color(hex(0x808080));
+    b.cuboid(vec3(-30.0, -1.0, -30.0), vec3(30.0, 0.0, 30.0));
+    // Two identical slabs, one of them self-lit.
+    b.color(hex(0x34506a));
+    b.cuboid(vec3(5.0, 0.0, 3.0), vec3(8.0, 0.5, 6.0));
+    b.glow(1.0).cuboid(vec3(-8.0, 0.0, 3.0), vec3(-5.0, 0.5, 6.0));
+    let scene = r.create_mesh(&b.build()).unwrap();
+
+    let mut frame = Frame::default();
+    frame.camera = Camera::look_at(vec3(0.0, 24.0, 0.5), Vec3::ZERO, 50f32.to_radians(), w as f32 / h as f32);
+    let viewport = vec2(w as f32, h as f32);
+    let camera = frame.camera;
+    let at = move |pixels: &[u8], p: Vec3| {
+        let s = camera.world_to_screen(p, viewport).expect("the point is in view");
+        pixel(pixels, w, s.x as u32, s.y as u32)
+    };
+    let (plain, glowing) = (vec3(6.5, 0.5, 4.5), vec3(-6.5, 0.5, 4.5));
+    let (near, far) = (vec3(0.0, 0.0, -1.0), vec3(10.0, 0.0, -8.0));
+    let mut shoot = |frame: &mut Frame, hours: f32, lights: &[PointLight]| {
+        frame.clear();
+        frame.env = Environment::at_time(hours);
+        frame.env.ocean = false;
+        frame.draw_mesh(scene, Mat4::IDENTITY);
+        for l in lights {
+            frame.add_light(*l);
+        }
+        r.render(target.view(), frame);
+        r.read_target(&target)
+    };
+
+    // Midnight, no lights: only the self-lit slab stands out, and warmly.
+    let dark = shoot(&mut frame, 0.0, &[]);
+    let (lit_slab, dark_slab) = (at(&dark, glowing), at(&dark, plain));
+    assert!(lit_slab[0] > 200 && lit_slab[0] > lit_slab[2] + 40, "lamp glass at night: {lit_slab:?}");
+    assert!(dark_slab[0] < 80, "an ordinary surface at night: {dark_slab:?}");
+
+    // A lamp above the middle lights the ground under it and nothing
+    // beyond its reach.
+    let lamp = PointLight { position: vec3(0.0, 2.5, 0.0), color: frame.env.lamp_color, radius: 10.0 };
+    let lamplit = shoot(&mut frame, 0.0, &[lamp]);
+    let (before, after) = (at(&dark, near), at(&lamplit, near));
+    let gain = |k: usize| after[k] as i32 - before[k] as i32;
+    assert!(gain(0) > 40, "lamplight on the ground: {before:?} -> {after:?}");
+    assert!(gain(0) > gain(2) + 20, "lamplight is warm: {before:?} -> {after:?}");
+    assert!(!differs(at(&lamplit, far), at(&dark, far), 3), "light must stop at its radius");
+    assert!(!differs(at(&lamplit, glowing), lit_slab, 12));
+
+    // More lights than can shine at once is fine: the nearest still do.
+    let many: Vec<PointLight> = (0..MAX_LIGHTS * 3)
+        .map(|i| PointLight { position: vec3(0.0, 2.5, i as f32 * 12.0), ..lamp })
+        .collect();
+    let crowded = shoot(&mut frame, 0.0, &many);
+    assert!(!differs(at(&crowded, near), after, 6));
+
+    // By day the two slabs are indistinguishable.
+    let noon = shoot(&mut frame, 12.0, &[]);
+    assert!(!differs(at(&noon, glowing), at(&noon, plain), 6), "{:?} vs {:?}", at(&noon, glowing), at(&noon, plain));
+    assert!(at(&noon, plain)[2] > at(&noon, plain)[0], "window glass is blue by day");
 }
 
 #[test]

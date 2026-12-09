@@ -199,6 +199,15 @@ impl PropKind {
         }
     }
 
+    /// Where the prop sheds light after dark, if it does: the height of
+    /// the light above the prop's base and how far it reaches.
+    pub fn light(self) -> Option<(f32, f32)> {
+        match self {
+            PropKind::LampPost => Some((2.5, 11.0)),
+            _ => None,
+        }
+    }
+
     /// Whether instances take their colour from the ground they grow on
     /// (grass tufts match the meadow they are in).
     pub fn tinted_by_ground(self) -> bool {
@@ -935,9 +944,9 @@ fn lamp_post(b: &mut MeshBuilder) {
     b.color(hex(0x3d3d42)).jitter(0.04);
     b.prism(5, vec3(0.0, -0.2, 0.0), 0.08, vec3(0.0, 2.3, 0.0), 0.06, false);
     b.cuboid(vec3(-0.18, 2.3, -0.18), vec3(0.18, 2.36, 0.18));
-    b.color(hex(0xffd978)).jitter(0.0);
+    b.color(hex(0xffd978)).jitter(0.0).glow(1.0);
     b.cuboid(vec3(-0.13, 2.36, -0.13), vec3(0.13, 2.66, 0.13));
-    b.color(hex(0x3d3d42)).jitter(0.04);
+    b.color(hex(0x3d3d42)).jitter(0.04).glow(0.0);
     b.pyramid(vec3(0.0, 2.66, 0.0), vec2(0.2, 0.2), vec3(0.0, 2.86, 0.0));
 }
 
@@ -1020,21 +1029,39 @@ fn house(b: &mut MeshBuilder, r: &mut Rng, variant: usize, lod: usize) {
         b.color(STONE.scale(0.9)).jitter(0.07);
         b.cuboid(vec3(cx - 0.3, wall_top, -hd * 0.5 - 0.3), vec3(cx + 0.3, wall_top + rise + 0.75, -hd * 0.5 + 0.3));
     }
-    if lod == 0 {
-        // Windows either side of the door and on the back wall.
+    if lod < 2 {
+        // Windows either side of the door and on the back wall. Most have
+        // a light behind them after dark; from a distance only the glass
+        // is drawn, which is what shows a village at night.
         let glass = hex(0x34506a);
         let frame = WOOD_DARK;
-        let window = |b: &mut MeshBuilder, x: f32, z: f32, out: f32| {
-            b.color(frame).jitter(0.03);
-            b.cuboid(vec3(x - 0.42, 1.25, z - 0.03 + out * 0.5), vec3(x + 0.42, 2.1, z + 0.03 + out * 0.5));
-            b.color(glass).jitter(0.02);
-            b.cuboid(vec3(x - 0.33, 1.33, z - 0.03 + out), vec3(x + 0.33, 2.02, z + 0.03 + out));
+        let mut window = |b: &mut MeshBuilder, x: f32, z: f32, out: f32| {
+            if lod == 0 {
+                b.color(frame).jitter(0.03);
+                b.cuboid(vec3(x - 0.42, 1.25, z - 0.03 + out * 0.5), vec3(x + 0.42, 2.1, z + 0.03 + out * 0.5));
+            }
+            b.color(glass).jitter(0.02).glow(if r.chance(0.7) { 0.9 } else { 0.0 });
+            if lod == 0 {
+                b.cuboid(vec3(x - 0.33, 1.33, z - 0.03 + out), vec3(x + 0.33, 2.02, z + 0.03 + out));
+            } else {
+                // Just the pane, facing out of the wall.
+                let (s, face) = (out.signum(), z + out + 0.03 * out.signum());
+                b.quad(
+                    vec3(x - 0.33 * s, 1.33, face),
+                    vec3(x + 0.33 * s, 1.33, face),
+                    vec3(x + 0.33 * s, 2.02, face),
+                    vec3(x - 0.33 * s, 2.02, face),
+                );
+            }
+            b.glow(0.0);
         };
         let wx = (hw - 0.9).max(1.2);
         window(b, -wx, hd, 0.04);
         window(b, wx, hd, 0.04);
         window(b, -wx * 0.5, -hd, -0.04);
         window(b, wx * 0.5, -hd, -0.04);
+    }
+    if lod == 0 {
         // Timber posts at the corners.
         b.color(WOOD_DARK).jitter(0.04);
         for (x, z) in [(-hw, -hd), (hw, -hd), (-hw, hd), (hw, hd)] {
@@ -1083,6 +1110,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_lamps_and_windows_glow() {
+        let lib = PropLibrary::new();
+        let glowing = |kind, variant, lod| {
+            let m: &Mesh = lib.mesh(kind, variant, lod);
+            m.vertices.iter().filter(|v| v.color[3] < 255).count()
+        };
+        let mut lit_houses = 0;
+        for kind in PropKind::ALL {
+            for variant in 0..PropLibrary::VARIANTS as u8 {
+                let counts = [glowing(kind, variant, 0), glowing(kind, variant, 1), glowing(kind, variant, 2)];
+                match kind {
+                    PropKind::LampPost => {
+                        assert!(counts[0] > 0 && counts[1] > 0, "lamp glass must glow: {counts:?}");
+                    }
+                    PropKind::House => {
+                        // Windows are lit at random, the same ones near and
+                        // far; from very far away they are not drawn.
+                        assert_eq!(counts[0] > 0, counts[1] > 0, "variant {variant}: {counts:?}");
+                        assert_eq!(counts[2], 0);
+                        lit_houses += (counts[0] > 0) as usize;
+                    }
+                    _ => assert_eq!(counts, [0, 0, 0], "{} should not glow", kind.name()),
+                }
+                assert_eq!(kind.light().is_some(), kind == PropKind::LampPost);
+            }
+        }
+        assert!(lit_houses >= PropLibrary::VARIANTS - 1, "most houses should have a lit window");
+        // The light sits inside the lamp's glass.
+        let (height, reach) = PropKind::LampPost.light().unwrap();
+        let glass = lib.mesh(PropKind::LampPost, 0, 0).vertices.iter().filter(|v| v.color[3] < 255);
+        let (lo, hi) = glass.fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.pos[1]), hi.max(v.pos[1])));
+        assert!(lo < height && height < hi, "light at {height}, glass {lo}..{hi}");
+        assert!(reach > 4.0);
     }
 
     #[test]

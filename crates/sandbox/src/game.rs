@@ -1293,13 +1293,19 @@ mod tests {
         let paused = app.game.clock;
         app.run(30, DT);
         assert_eq!(app.game.clock, paused, "P pauses the clock");
-        // Night renders too.
+        // Night renders too, by the light of the village lamps.
         app.game.clock = 1.0;
         let night = app.render();
+        let lamps = app.last_frame().lights().to_vec();
+        assert!(lamps.len() >= 2, "the plaza lamps should be lit at night, got {}", lamps.len());
+        let player = app.game.player.mover.position;
+        assert!(lamps.iter().any(|l| l.position.distance(player) < 30.0), "the player starts beside the plaza");
         app.game.clock = 13.0;
         let day = app.render();
+        assert!(app.last_frame().lights().is_empty(), "lamps are out by day");
         let brightness = |px: &[u8]| px.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
-        assert!(brightness(&day) > brightness(&night) * 2, "noon should be much brighter than 1am");
+        let (day, night) = (brightness(&day), brightness(&night));
+        assert!(day * 2 > night * 3, "noon should be much brighter than 1am, lamps or not: {day} vs {night}");
     }
 
     #[test]

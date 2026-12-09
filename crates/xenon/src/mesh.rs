@@ -16,7 +16,9 @@ pub struct Vertex {
     /// Signed-normalised normal in `xyz`; `w` is the wind sway weight
     /// (0 = rigid, 127 = sways fully).
     pub normal: [i8; 4],
-    /// sRGB colour. Alpha is reserved.
+    /// sRGB colour. Alpha says how much the surface is self-lit: 255 is an
+    /// ordinary surface, 0 one that takes on the environment's lamp colour
+    /// after dark (see [`MeshBuilder::glow`]).
     pub color: [u8; 4],
 }
 
@@ -211,6 +213,7 @@ pub struct MeshBuilder {
     bone: u8,
     sway: f32,
     jitter: f32,
+    glow: f32,
     face_counter: u32,
     two_sided: bool,
 }
@@ -233,6 +236,7 @@ impl MeshBuilder {
             bone: 0,
             sway: 0.0,
             jitter: 0.0,
+            glow: 0.0,
             face_counter: 0,
             two_sided: false,
         }
@@ -249,6 +253,16 @@ impl MeshBuilder {
     /// Sets the colour of subsequently added faces.
     pub fn color(&mut self, c: Color) -> &mut Self {
         self.color = c;
+        self
+    }
+
+    /// Makes subsequently added faces self-lit (`0..=1`): lamp glass,
+    /// windows, embers. By day they look like any other surface; as
+    /// [`Environment::lamp_strength`](crate::render::Environment::lamp_strength)
+    /// rises they take on the environment's lamp colour, however dark it
+    /// is around them. Static meshes only - skinned meshes ignore it.
+    pub fn glow(&mut self, amount: f32) -> &mut Self {
+        self.glow = amount.clamp(0.0, 1.0);
         self
     }
 
@@ -326,6 +340,7 @@ impl MeshBuilder {
     #[inline]
     fn raw(&mut self, pos: Vec3, normal: Vec3, color: Color) -> u32 {
         let i = self.vertices.len() as u32;
+        let color = color.with_alpha(255 - (self.glow * 255.0).round() as u8);
         self.vertices.push(BuilderVertex {
             pos,
             normal,
@@ -622,7 +637,7 @@ impl MeshBuilder {
         let dir = dir.normalize_or_zero();
         for v in self.vertices.iter_mut().skip(first_vertex) {
             if v.normal.dot(dir) >= min_dot {
-                v.color = color;
+                v.color = color.with_alpha(v.color.a);
             }
         }
         self
@@ -695,6 +710,33 @@ mod tests {
             let stored = unpack_normal(mesh.vertices[tri[0] as usize].normal);
             assert!(stored.dot(n.normalize()) > 0.9);
         }
+    }
+
+    #[test]
+    fn glow_is_stored_in_alpha_and_survives_recolouring() {
+        let mut b = MeshBuilder::new();
+        b.color(rgb(200, 100, 50));
+        b.cuboid(Vec3::ZERO, Vec3::ONE);
+        b.glow(1.0).cuboid(vec3(2.0, 0.0, 0.0), vec3(3.0, 1.0, 1.0));
+        b.glow(0.25).jitter(0.2).cuboid(vec3(4.0, 0.0, 0.0), vec3(5.0, 1.0, 1.0));
+        b.recolor_facing(0, Vec3::Y, 0.5, rgb(255, 255, 255));
+        b.glow(0.0).cuboid(vec3(6.0, 0.0, 0.0), vec3(7.0, 1.0, 1.0));
+        let m = b.build();
+        for v in &m.vertices {
+            let expect = match v.pos[0] {
+                x if x <= 1.0 => 255,
+                x if x <= 3.0 => 0,
+                x if x <= 5.0 => 191,
+                _ => 255,
+            };
+            assert_eq!(v.color[3], expect, "at x = {}", v.pos[0]);
+        }
+        // Baking a mesh into a chunk keeps the glow, whatever the tint.
+        let mut baked = Mesh::default();
+        baked.append_instance(&m, vec3(10.0, 0.0, 0.0), 1.0, 2.0, [200, 180, 160]);
+        baked.append_transformed(&m, &Mat4::from_translation(Vec3::Y));
+        let alphas = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.color[3]).collect::<Vec<_>>();
+        assert_eq!(alphas(&baked), [alphas(&m), alphas(&m)].concat());
     }
 
     #[test]

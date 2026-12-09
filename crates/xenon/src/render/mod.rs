@@ -17,7 +17,7 @@ mod immediate;
 mod pool;
 mod ui;
 
-pub use frame::{Environment, Frame, Instance};
+pub use frame::{Environment, Frame, Instance, PointLight, MAX_LIGHTS};
 pub use gpu::{Gpu, GpuError};
 pub use immediate::Immediate3d;
 pub use ui::{Ui, GLYPH_SIZE};
@@ -128,6 +128,33 @@ struct Globals {
     misc: [f32; 4],
     shadow_params: [f32; 4],
     reveal: [f32; 4],
+    lamp: [f32; 4],
+    light_pos: [[f32; 4]; MAX_LIGHTS],
+    light_color: [[f32; 4]; MAX_LIGHTS],
+}
+
+/// A light that is about to drop out of the nearest [`MAX_LIGHTS`] dims
+/// over this distance first.
+const LIGHT_HANDOVER: f32 = 10.0;
+
+/// Chooses the lights that shine this frame: those nearest `focus`, the
+/// ones closest to being left out dimmed so the set can change unnoticed.
+fn select_lights(lights: &[PointLight], focus: Vec3) -> Vec<PointLight> {
+    let mut ranked: Vec<(f32, &PointLight)> = lights
+        .iter()
+        .map(|l| ((l.position - focus).length() - l.radius, l))
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let cutoff = ranked.get(MAX_LIGHTS).map(|l| l.0);
+    ranked
+        .iter()
+        .take(MAX_LIGHTS)
+        .map(|&(d, l)| {
+            let keep = cutoff.map_or(1.0, |c| ((c - d) / LIGHT_HANDOVER).clamp(0.0, 1.0));
+            PointLight { color: l.color * keep, ..*l }
+        })
+        .filter(|l| l.color.max_element() > 0.0)
+        .collect()
 }
 
 #[repr(C)]
@@ -1205,6 +1232,13 @@ impl Renderer {
         let shadow_view_proj = light_proj * snap * light_view;
 
         let v4 = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
+        let mut light_pos = [[0.0; 4]; MAX_LIGHTS];
+        let mut light_color = [[0.0; 4]; MAX_LIGHTS];
+        let lights = select_lights(&frame.lights, frame.focus);
+        for (i, l) in lights.iter().enumerate() {
+            light_pos[i] = v4(l.position, l.radius);
+            light_color[i] = v4(l.color, 0.0);
+        }
         // The see-through window is centred on the focus's chest height.
         let viewport = vec2(self.width as f32, self.height as f32);
         let reveal_at = frame.focus + Vec3::Y;
@@ -1235,8 +1269,11 @@ impl Renderer {
             water_deep: v4(env.water_deep_color, env.water_depth_falloff),
             focus: v4(frame.focus, radius),
             misc: [env.wind, frame.far_inner_radius, self.width as f32, self.height as f32],
-            shadow_params: [1.0 / shadow_size, texel * 1.6, 0.0, 0.0],
+            shadow_params: [1.0 / shadow_size, texel * 1.6, 0.0, lights.len() as f32],
             reveal,
+            lamp: v4(env.lamp_color, env.lamp_strength.clamp(0.0, 1.0)),
+            light_pos,
+            light_color,
         }
     }
 
@@ -1523,5 +1560,62 @@ impl Renderer {
 
         self.gpu.queue.submit([encoder.finish()]);
         self.stats = stats;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn light(x: f32) -> PointLight {
+        PointLight { position: vec3(x, 2.0, 0.0), color: Vec3::ONE, radius: 8.0 }
+    }
+
+    #[test]
+    fn globals_match_the_shader_layout() {
+        // 2 matrices, 18 vectors and two arrays of MAX_LIGHTS vectors, as
+        // declared in common.wgsl.
+        assert_eq!(std::mem::size_of::<Globals>(), 2 * 64 + 18 * 16 + 2 * MAX_LIGHTS * 16);
+        assert!(COMMON.contains(&format!("light_pos: array<vec4<f32>, {MAX_LIGHTS}>")));
+        assert!(COMMON.contains(&format!("light_color: array<vec4<f32>, {MAX_LIGHTS}>")));
+        assert!(LIGHTING.contains(&format!("min(i32(G.shadow_params.w), {MAX_LIGHTS})")));
+    }
+
+    #[test]
+    fn a_few_lights_all_shine_at_full_strength() {
+        let lights: Vec<PointLight> = (0..MAX_LIGHTS).map(|i| light(i as f32 * 30.0)).collect();
+        let chosen = select_lights(&lights, Vec3::ZERO);
+        assert_eq!(chosen.len(), MAX_LIGHTS);
+        assert!(chosen.iter().all(|l| l.color == Vec3::ONE));
+        assert!(select_lights(&[], Vec3::ZERO).is_empty());
+    }
+
+    #[test]
+    fn the_nearest_lights_win_and_hand_over_without_popping() {
+        // A long street of lamps, one every 4 units.
+        let street: Vec<PointLight> = (0..200).map(|i| light(i as f32 * 4.0)).collect();
+        let brightness_at = |focus_x: f32, lamp_x: f32| {
+            select_lights(&street, vec3(focus_x, 0.0, 0.0))
+                .iter()
+                .find(|l| l.position.x == lamp_x)
+                .map_or(0.0, |l| l.color.x)
+        };
+        let chosen = select_lights(&street, vec3(400.0, 0.0, 0.0));
+        assert!(chosen.len() <= MAX_LIGHTS && chosen.len() >= MAX_LIGHTS / 2);
+        // The ones kept are the ones around the focus...
+        assert!(chosen.iter().all(|l| (l.position.x - 400.0).abs() <= 4.0 * MAX_LIGHTS as f32 / 2.0 + 4.0));
+        // ...the nearest at full strength.
+        assert_eq!(brightness_at(400.0, 400.0), 1.0);
+        // Walking down the street, no lamp ever changes brightness abruptly.
+        for lamp in [360.0, 400.0, 440.0] {
+            let mut prev = brightness_at(300.0, lamp);
+            let mut x = 300.0;
+            while x < 500.0 {
+                x += 0.25;
+                let now = brightness_at(x, lamp);
+                assert!((now - prev).abs() < 0.06, "lamp {lamp} pops at {x}: {prev} -> {now}");
+                prev = now;
+            }
+        }
     }
 }

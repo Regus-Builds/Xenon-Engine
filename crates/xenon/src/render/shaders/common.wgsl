@@ -29,12 +29,19 @@ struct Globals {
     // x = wind strength, y = inner radius of the distant terrain,
     // z = viewport width, w = viewport height.
     misc: vec4<f32>,
-    // x = 1 / shadow map size, y = normal offset bias.
+    // x = 1 / shadow map size, y = normal offset bias, w = number of point
+    // lights in use.
     shadow_params: vec4<f32>,
     // The see-through window that keeps the focus visible: xy = its centre
     // in pixels, z = its radius in pixels (0 disables), w = distance from
     // the camera to the focus.
     reveal: vec4<f32>,
+    // rgb = colour of self-lit surfaces after dark, a = how far the lamps
+    // are lit (0 by day).
+    lamp: vec4<f32>,
+    // xyz = position, w = radius.
+    light_pos: array<vec4<f32>, 16>,
+    light_color: array<vec4<f32>, 16>,
 };
 
 @group(0) @binding(0) var<uniform> G: Globals;

@@ -36,9 +36,28 @@ fn underwater(albedo: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     return mix(albedo, G.water_deep.rgb, k * 0.9);
 }
 
+// Light arriving from lamps, torches and fires. They cast no shadows, and
+// wrap a little way round a surface so a wall beside a lamp is not black.
+fn point_lights(n: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    let count = min(i32(G.shadow_params.w), 16);
+    for (var i = 0; i < count; i++) {
+        let to = G.light_pos[i].xyz - world_pos;
+        let r = G.light_pos[i].w;
+        let d2 = dot(to, to);
+        if (d2 < r * r) {
+            let d = sqrt(d2);
+            let fall = 1.0 - d / r;
+            let facing = max(dot(n, to / max(d, 0.001)), 0.0) * 0.75 + 0.25;
+            sum += G.light_color[i].rgb * (fall * fall * facing);
+        }
+    }
+    return sum;
+}
+
 fn shade(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
     let ndl = max(dot(n, G.sun_dir.xyz), 0.0);
     let shadow = shadow_factor(world_pos, n);
     let hemi = mix(G.ambient_ground.rgb, G.ambient_sky.rgb, n.y * 0.5 + 0.5);
-    return albedo * (hemi + G.sun_color.rgb * (ndl * shadow));
+    return albedo * (hemi + G.sun_color.rgb * (ndl * shadow) + point_lights(n, world_pos));
 }
