@@ -46,7 +46,7 @@ it, and further out there are deer (which run from you) and wolves.
 | M / N | World map / minimap |
 | `[` `]` / T / P | Change the hour / fast-forward / pause the clock |
 | F1 / F3 | Help / debug statistics |
-| F12 | Screenshot |
+| F11 / F12 | Full screen / screenshot |
 | Esc | Quit |
 
 Useful options (`sandbox --help` lists them all):

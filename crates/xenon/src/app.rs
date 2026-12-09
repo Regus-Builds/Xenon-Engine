@@ -31,7 +31,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 /// Window and renderer settings.
 #[derive(Clone, Debug)]
@@ -44,6 +44,8 @@ pub struct AppConfig {
     /// Synchronise presentation with the display refresh.
     pub vsync: bool,
     pub resizable: bool,
+    /// Start borderless and filling the screen instead of in a window.
+    pub fullscreen: bool,
     pub renderer: RendererConfig,
     /// Longest time step passed to `update`, in seconds. Longer frames
     /// (after a stall or a breakpoint) are clamped to this.
@@ -58,6 +60,7 @@ impl Default for AppConfig {
             height: 720,
             vsync: true,
             resizable: true,
+            fullscreen: false,
             renderer: RendererConfig::default(),
             max_delta: 0.1,
         }
@@ -169,6 +172,18 @@ impl Engine {
         self.window.as_ref().map_or(1.0, |w| w.scale_factor() as f32)
     }
 
+    /// Switches between a window and borderless full screen on the
+    /// monitor the window is on. Does nothing when headless.
+    pub fn set_fullscreen(&self, on: bool) {
+        if let Some(w) = &self.window {
+            w.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        }
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.window.as_ref().is_some_and(|w| w.fullscreen().is_some())
+    }
+
     pub fn set_title(&self, title: &str) {
         if let Some(w) = &self.window {
             w.set_title(title);
@@ -228,7 +243,8 @@ impl<G: Game, F: FnOnce(&mut Engine) -> G> WindowApp<G, F> {
         let attributes = Window::default_attributes()
             .with_title(&config.title)
             .with_inner_size(LogicalSize::new(config.width, config.height))
-            .with_resizable(config.resizable);
+            .with_resizable(config.resizable)
+            .with_fullscreen(config.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(
             event_loop
                 .create_window(attributes)

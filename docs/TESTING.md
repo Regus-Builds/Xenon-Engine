@@ -123,6 +123,10 @@ times slower. What you should see and can try:
       chunks should stay near zero and there should be no visible holes;
       distant mountains remain visible beyond the detailed area.
 - [ ] **F12** writes `xenon-screenshot-001.png` to the current directory.
+- [ ] **F11** switches to borderless full screen and back; the picture
+      fills the screen without stretching, and on a 1440p or 4K display
+      the HUD text grows to stay readable. (`--fullscreen` starts that
+      way.)
 - [ ] Resize, minimise and restore the window: no crash, no stretching.
 - [ ] **Esc** quits cleanly.
 
@@ -216,5 +220,5 @@ These are not bugs to report - they are simply not built yet:
   so real-GPU behaviour - driver quirks, high-DPI scaling, vsync pacing -
   is untested until you run it. The window itself has been exercised on a
   virtual X11 display with real key, click, drag and scroll events (walking,
-  the overlays, the camera, screenshots and quitting all responded), but
-  never on Wayland, Windows or macOS.
+  the overlays, the camera, screenshots, resizing, full screen and quitting
+  all responded), but never on Wayland, Windows or macOS.

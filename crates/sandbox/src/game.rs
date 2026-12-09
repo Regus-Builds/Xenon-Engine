@@ -427,7 +427,11 @@ impl Sandbox {
     }
 
     fn ui_scale(engine: &Engine) -> f32 {
-        engine.scale_factor().round().max(1.0)
+        // Follow the display's scale factor, but never let the HUD shrink
+        // on a large screen that reports none: the 8-pixel font is unreadable
+        // at 4K otherwise.
+        let by_height = (engine.screen_size().y / 720.0).floor();
+        engine.scale_factor().round().max(by_height).max(1.0)
     }
 
     /// One line describing where the player is, for logs and the HUD.
@@ -514,6 +518,9 @@ impl Sandbox {
         }
         if input.key_pressed(KeyCode::F3) {
             self.show_debug = !self.show_debug;
+        }
+        if input.key_pressed(KeyCode::F11) {
+            engine.set_fullscreen(!engine.is_fullscreen());
         }
         if input.key_pressed(KeyCode::KeyM) {
             self.show_map = !self.show_map;
@@ -928,7 +935,7 @@ impl Sandbox {
                 "M / N           world map / minimap",
                 "[ ]  T  P       change, fast-forward, pause time",
                 "F3              debug statistics",
-                "F12             screenshot",
+                "F11 / F12       full screen / screenshot",
                 "Esc             quit",
             ]
             .iter()

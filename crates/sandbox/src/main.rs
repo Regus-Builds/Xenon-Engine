@@ -29,6 +29,7 @@ WORLD:
 WINDOW:
     --width <PX>          Window width (default 1280)
     --height <PX>         Window height (default 720)
+    --fullscreen          Fill the screen instead of opening a window
     --no-vsync            Do not wait for the display refresh
     --msaa <1|4>          Anti-aliasing samples (default 4)
 
@@ -55,7 +56,8 @@ CONTROLS:
     [ and ]               Turn the clock back / forward an hour
     T                     Fast-forward time       P  Pause time
     F1                    Help                    F3 Debug statistics
-    F12                   Save a screenshot       Esc Quit
+    F11                   Full screen             F12 Save a screenshot
+    Esc                   Quit
 ";
 
 fn parse_args() -> Result<(Options, AppConfig), String> {
@@ -92,6 +94,7 @@ fn parse_args() -> Result<(Options, AppConfig), String> {
             "--animals" => opts.animals = num("--animals", value("--animals")?)?,
             "--width" => app.width = num("--width", value("--width")?)?,
             "--height" => app.height = num("--height", value("--height")?)?,
+            "--fullscreen" => app.fullscreen = true,
             "--no-vsync" => app.vsync = false,
             "--msaa" => app.renderer.msaa_samples = num("--msaa", value("--msaa")?)?,
             "--benchmark" => {
