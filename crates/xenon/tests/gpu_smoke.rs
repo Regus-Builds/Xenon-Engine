@@ -1,0 +1,332 @@
+//! End-to-end tests that need a graphics adapter.
+//!
+//! They run on whatever wgpu can find: a real GPU, or a software rasteriser
+//! such as lavapipe (Linux: `mesa-vulkan-drivers`) or WARP (Windows). When
+//! there is no adapter at all each test prints a notice and passes, so the
+//! suite stays usable on bare machines. Set `XENON_REQUIRE_GPU=1` to turn a
+//! missing adapter into a failure instead.
+
+use std::sync::Arc;
+use std::time::Duration;
+use xenon::actor::Character;
+use xenon::app::{AppConfig, Engine, Game, Headless};
+use xenon::camera::Camera;
+use xenon::character::{build_humanoid, clip, humanoid_rig, HumanoidStyle};
+use xenon::color::hex;
+use xenon::math::*;
+use xenon::mesh::MeshBuilder;
+use xenon::render::{Environment, Frame, Gpu, Renderer, RendererConfig, TargetFormat};
+use xenon::world::nav::PathOptions;
+use xenon::world::{ChunkCoord, Terrain, TerrainConfig, WorldConfig, WorldGen};
+
+fn gpu() -> Option<Gpu> {
+    match Gpu::headless() {
+        Ok(gpu) => {
+            eprintln!("using {}", gpu.adapter_summary());
+            Some(gpu)
+        }
+        Err(e) => {
+            if std::env::var_os("XENON_REQUIRE_GPU").is_some() {
+                panic!("XENON_REQUIRE_GPU is set but no adapter is available: {e}");
+            }
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+    }
+}
+
+fn renderer(width: u32, height: u32) -> Option<Renderer> {
+    let config = RendererConfig {
+        shadow_map_size: 512,
+        ..Default::default()
+    };
+    Some(Renderer::new(gpu()?, TargetFormat::Rgba8UnormSrgb, width, height, config))
+}
+
+fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * width + x) * 4) as usize;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
+
+fn differs(a: [u8; 4], b: [u8; 4], by: i32) -> bool {
+    (0..3).any(|k| (a[k] as i32 - b[k] as i32).abs() > by)
+}
+
+/// Creating the renderer compiles every shader and builds every pipeline;
+/// any WGSL or layout mistake fails here.
+#[test]
+fn renderer_builds_all_pipelines() {
+    let Some(r) = renderer(64, 64) else { return };
+    assert_eq!(r.size(), (64, 64));
+    assert_eq!(r.msaa_samples(), 4);
+}
+
+#[test]
+fn draws_a_mesh_over_the_sky() {
+    let (w, h) = (160, 120);
+    let Some(mut r) = renderer(w, h) else { return };
+    let target = r.create_offscreen_target(w, h);
+
+    let mut b = MeshBuilder::new();
+    b.color(hex(0xd02020));
+    b.cuboid(vec3(-1.0, 0.0, -1.0), vec3(1.0, 2.0, 1.0));
+    let cube = r.create_mesh(&b.build()).expect("a cube is not empty");
+
+    let mut frame = Frame::default();
+    frame.camera = Camera::look_at(vec3(0.0, 2.0, 8.0), vec3(0.0, 1.0, 0.0), 50f32.to_radians(), w as f32 / h as f32);
+    frame.env = Environment::at_time(12.0);
+    frame.env.ocean = false;
+
+    // An empty frame is just sky.
+    r.render(target.view(), &frame);
+    let empty = r.read_target(&target);
+    assert_eq!(empty.len(), (w * h * 4) as usize);
+    let sky = pixel(&empty, w, w / 2, h / 2);
+    assert!(sky[2] > sky[0], "the midday sky should be blue, got {sky:?}");
+
+    frame.draw_mesh(cube, Mat4::IDENTITY);
+    r.render(target.view(), &frame);
+    let drawn = r.read_target(&target);
+    let centre = pixel(&drawn, w, w / 2, h / 2);
+    assert!(centre[0] > 90 && centre[0] > centre[1] * 2, "the cube should be red, got {centre:?}");
+    // The corners are still sky.
+    assert!(!differs(pixel(&drawn, w, 2, 2), pixel(&empty, w, 2, 2), 3));
+    assert!(r.stats().triangles >= 12);
+
+    // Destroyed meshes are simply skipped.
+    r.destroy_mesh(cube);
+    r.render(target.view(), &frame);
+    let gone = r.read_target(&target);
+    assert!(!differs(pixel(&gone, w, w / 2, h / 2), sky, 3));
+}
+
+#[test]
+fn ocean_fills_the_lower_half_of_an_empty_world() {
+    let (w, h) = (96, 96);
+    let Some(mut r) = renderer(w, h) else { return };
+    let target = r.create_offscreen_target(w, h);
+    let mut frame = Frame::default();
+    frame.camera = Camera::look_at(vec3(0.0, 6.0, 0.0), vec3(0.0, 5.0, -20.0), 50f32.to_radians(), 1.0);
+    frame.env = Environment::at_time(12.0);
+    r.render(target.view(), &frame);
+    let px = r.read_target(&target);
+    let top = pixel(&px, w, w / 2, 4);
+    let bottom = pixel(&px, w, w / 2, h - 4);
+    assert!(differs(top, bottom, 12), "sea {bottom:?} should differ from sky {top:?}");
+    assert!(bottom[2] > bottom[0], "the sea should be blue, got {bottom:?}");
+}
+
+#[test]
+fn skinned_characters_render_and_animate() {
+    let (w, h) = (128, 160);
+    let Some(mut r) = renderer(w, h) else { return };
+    let target = r.create_offscreen_target(w, h);
+    let style = HumanoidStyle::default();
+    let mesh = r
+        .create_skinned_mesh(&build_humanoid(&style))
+        .expect("humanoids are not empty");
+    let rig = Arc::new(humanoid_rig(style.height));
+    let mut anim = xenon::anim::Animator::new(rig);
+
+    let mut frame = Frame::default();
+    frame.camera = Camera::look_at(vec3(0.0, 1.2, 4.2), vec3(0.0, 0.9, 0.0), 50f32.to_radians(), w as f32 / h as f32);
+    frame.env = Environment::at_time(12.0);
+    frame.env.ocean = false;
+    r.render(target.view(), &frame);
+    let empty = r.read_target(&target);
+
+    let mut shot = |anim: &mut xenon::anim::Animator, r: &mut Renderer| {
+        frame.clear();
+        frame.draw_skinned(mesh, anim.skin_matrices(Mat4::IDENTITY), [1.0; 4]);
+        r.render(target.view(), &frame);
+        r.read_target(&target)
+    };
+    anim.play(clip::IDLE, 0.0);
+    anim.update(0.0);
+    let idle = shot(&mut anim, &mut r);
+    let covered = (0..w * h)
+        .filter(|i| differs(pixel(&idle, w, i % w, i / w), pixel(&empty, w, i % w, i / w), 8))
+        .count();
+    assert!(covered > 600, "the character covers only {covered} pixels");
+    // The torso is where it should be, wearing the default blue shirt.
+    let chest = pixel(&idle, w, w / 2, h / 2 - 8);
+    assert!(chest[2] > chest[0], "expected a blue shirt at the centre, got {chest:?}");
+
+    anim.play(clip::RUN, 0.0);
+    anim.update(0.25);
+    let run = shot(&mut anim, &mut r);
+    let moved = (0..w * h)
+        .filter(|i| differs(pixel(&idle, w, i % w, i / w), pixel(&run, w, i % w, i / w), 8))
+        .count();
+    assert!(moved > 150, "running changed only {moved} pixels");
+}
+
+#[test]
+fn terrain_streams_and_answers_queries() {
+    let Some(mut r) = renderer(64, 64) else { return };
+    let gen = Arc::new(WorldGen::new(WorldConfig::new(7, 24)));
+    let spawn = gen.find_spawn();
+    let focus = vec3(spawn.x as f32 + 0.5, 0.0, spawn.y as f32 + 0.5);
+    let config = TerrainConfig {
+        view_distance: 96.0,
+        lod_distances: [40.0, 64.0, 80.0],
+        worker_threads: 2,
+        ..Default::default()
+    };
+    let mut terrain = Terrain::new(gen.clone(), config);
+    assert!(terrain.height_at(focus.x, focus.z).is_none(), "nothing is loaded yet");
+    assert!(terrain.load_blocking(&mut r, focus, Duration::from_secs(120)), "loading timed out");
+    let stats = terrain.stats();
+    assert!(stats.loaded >= 16, "only {} chunks loaded", stats.loaded);
+    assert_eq!(stats.in_flight + stats.waiting_upload + stats.missing, 0);
+
+    // Detail falls off with distance.
+    let here = ChunkCoord::from_tile(spawn.x, spawn.y);
+    assert_eq!(terrain.chunk_lod(here), Some(0));
+    let lods: Vec<u8> = (-4..=4).filter_map(|d| terrain.chunk_lod(ChunkCoord::new(here.x + d, here.z))).collect();
+    assert!(lods.iter().any(|&l| l > 0), "no distant chunk dropped detail: {lods:?}");
+
+    // Heights agree with the generator.
+    for (dx, dz) in [(0.0, 0.0), (3.25, -7.5), (-20.0, 11.0), (30.5, 30.5)] {
+        let (x, z) = (focus.x + dx, focus.z + dz);
+        let loaded = terrain.height_at(x, z).expect("inside the loaded area");
+        let exact = gen.height(x, z);
+        assert!((loaded - exact).abs() < 0.75, "height {loaded} vs generator {exact} at {x},{z}");
+    }
+
+    // A ray straight down lands on the ground under it.
+    let top = vec3(focus.x + 2.3, 500.0, focus.z - 4.1);
+    let hit = terrain.raycast(&Ray::new(top, -Vec3::Y), 1000.0).expect("the ground is below");
+    let ground = terrain.height_at(top.x, top.z).unwrap();
+    assert!((hit.position.y - ground).abs() < 0.05, "{} vs {ground}", hit.position.y);
+    assert_eq!(hit.tile, ivec2(top.x.floor() as i32, top.z.floor() as i32));
+    // A ray pointing at the sky hits nothing.
+    assert!(terrain.raycast(&Ray::new(top, Vec3::Y), 1000.0).is_none());
+
+    // The spawn point is somewhere a character can stand and walk from.
+    let start = terrain.nearest_walkable(spawn, 16).expect("walkable ground near the spawn");
+    let goal = (2..24)
+        .flat_map(|d| [ivec2(d, 0), ivec2(0, d), ivec2(-d, 0), ivec2(0, -d), ivec2(d, d)])
+        .map(|o| start + o)
+        .find(|t| terrain.is_walkable(t.x, t.y) && terrain.find_path(start, *t, &PathOptions::default()).is_some_and(|p| p.reaches_goal))
+        .expect("some nearby tile is reachable");
+    let path = terrain.find_path(start, goal, &PathOptions::default()).unwrap();
+    assert_eq!(*path.steps.last().unwrap(), goal);
+    assert!(path.steps.iter().all(|t| terrain.is_walkable(t.x, t.y)));
+
+    // Moving far away unloads the old area and loads the new one.
+    let far = focus + vec3(240.0, 0.0, 0.0);
+    assert!(terrain.load_blocking(&mut r, far, Duration::from_secs(120)));
+    assert!(terrain.height_at(focus.x - 60.0, focus.z).is_none(), "old chunks should be unloaded");
+    assert!(terrain.height_at(far.x, far.z).is_some());
+
+    // Everything it drew can be collected into a frame and rendered.
+    let target = r.create_offscreen_target(64, 64);
+    let mut frame = Frame::default();
+    let ground = terrain.height_at(far.x, far.z).unwrap();
+    frame.camera = Camera::look_at(far + vec3(0.0, ground + 30.0, 40.0), far + Vec3::Y * ground, 50f32.to_radians(), 1.0);
+    frame.focus = far + Vec3::Y * ground;
+    terrain.collect(&mut frame);
+    assert!(frame.submission_count() > 0);
+    r.render(target.view(), &frame);
+    assert!(r.stats().triangles > 1000);
+    terrain.destroy(&mut r);
+}
+
+/// A minimal game driven through the headless runner: one character told
+/// to walk somewhere must get there, animating as it goes.
+struct WalkTest {
+    terrain: Terrain,
+    character: Character,
+    goal: IVec2,
+    saw_walk_clip: bool,
+}
+
+impl Game for WalkTest {
+    fn update(&mut self, engine: &mut Engine, dt: f32) {
+        self.terrain.update(&mut engine.renderer, self.character.mover.position);
+        self.character.update(dt, &self.terrain);
+        self.saw_walk_clip |= self.character.animator.current() == clip::WALK;
+    }
+
+    fn render(&mut self, engine: &mut Engine, frame: &mut Frame) {
+        let p = self.character.mover.position;
+        frame.camera = Camera::look_at(p + vec3(6.0, 7.0, 9.0), p + Vec3::Y, 50f32.to_radians(), engine.renderer.aspect());
+        frame.focus = p;
+        self.terrain.collect(frame);
+        self.character.draw(frame);
+        frame.ui.text(4.0, 4.0, "walk test", 1.0, xenon::color::Color::WHITE);
+    }
+}
+
+#[test]
+fn headless_game_walks_a_character_to_its_goal() {
+    if gpu().is_none() {
+        return;
+    }
+    let config = AppConfig {
+        width: 200,
+        height: 150,
+        ..Default::default()
+    };
+    let mut app = Headless::new(&config, |engine| {
+        let gen = Arc::new(WorldGen::new(WorldConfig::new(11, 24)));
+        let spawn = gen.find_spawn();
+        let mut terrain = Terrain::new(
+            gen,
+            TerrainConfig {
+                view_distance: 80.0,
+                worker_threads: 2,
+                ..Default::default()
+            },
+        );
+        let focus = vec3(spawn.x as f32 + 0.5, 0.0, spawn.y as f32 + 0.5);
+        assert!(terrain.load_blocking(&mut engine.renderer, focus, Duration::from_secs(120)));
+        let start = terrain.nearest_walkable(spawn, 16).expect("walkable spawn");
+        let style = HumanoidStyle::default();
+        let mesh = engine.renderer.create_skinned_mesh(&build_humanoid(&style)).unwrap();
+        let mut character = Character::new(mesh, Arc::new(humanoid_rig(style.height)), style.height, start, &terrain);
+        // Pick a reachable tile a little way off.
+        let opts = PathOptions::default();
+        let goal = (5..20)
+            .flat_map(|d| [ivec2(d, 2), ivec2(-2, d), ivec2(-d, -1), ivec2(1, -d)])
+            .map(|o| start + o)
+            .find(|g| terrain.find_path(start, *g, &opts).is_some_and(|p| p.reaches_goal))
+            .expect("a reachable goal");
+        assert!(character.mover.walk_to(&terrain, goal, &opts));
+        WalkTest {
+            terrain,
+            character,
+            goal,
+            saw_walk_clip: false,
+        }
+    })
+    .expect("headless start-up");
+
+    let start = app.game.character.mover.position;
+    app.run(30, 1.0 / 30.0);
+    let mid = app.game.character.mover.position;
+    assert!(mid.distance(start) > 1.0, "the character barely moved: {start} -> {mid}");
+    assert!(app.game.saw_walk_clip, "walking should play the walk clip");
+    let ground = app.game.terrain.height_at(mid.x, mid.z).unwrap();
+    assert!((mid.y - ground).abs() < 1e-3, "characters stay on the ground");
+
+    // Give it ample time to arrive.
+    app.run(30 * 40, 1.0 / 30.0);
+    let c = &app.game.character;
+    assert_eq!(c.mover.tile(), app.game.goal, "the character should reach its goal");
+    assert!(!c.mover.is_moving());
+    assert_eq!(c.animator.current(), clip::IDLE);
+
+    let pixels = app.render();
+    assert_eq!(pixels.len(), 200 * 150 * 4);
+    let first = pixel(&pixels, 200, 0, 149);
+    assert!(
+        (0..200 * 150).any(|i| differs(pixel(&pixels, 200, i % 200, i / 200), first, 20)),
+        "the frame is a single flat colour"
+    );
+    let path = std::env::temp_dir().join("xenon-walk-test.png");
+    app.screenshot(&path).expect("screenshot saves");
+    assert!(std::fs::metadata(&path).unwrap().len() > 500);
+    let _ = std::fs::remove_file(&path);
+}
