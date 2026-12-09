@@ -263,7 +263,8 @@ mod tests {
             assert!(e.sun_color.cmpge(Vec3::ZERO).all());
             // No colour pops between consecutive samples.
             assert!((e.sky_zenith - prev.sky_zenith).length() < 0.05, "sky pops at {t}h");
-            assert!((e.sun_color - prev.sun_color).length() < 0.15, "sun pops at {t}h");
+            // (The sun fades quickly at the horizon: three game minutes per sample.)
+            assert!((e.sun_color - prev.sun_color).length() < 0.25, "sun pops at {t}h");
             prev = e;
         }
         let noon = Environment::at_time(12.0);

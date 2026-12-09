@@ -2,8 +2,7 @@ use std::time::Instant;
 use xenon::camera::Camera;
 use xenon::math::*;
 use xenon::render::{Frame, Gpu, Renderer, RendererConfig, Environment};
-use xenon::world::mesher::{build_chunk_mesh, MeshOptions};
-use xenon::world::{ChunkCoord, PropLibrary, WorldConfig, WorldGen};
+use xenon::world::{Terrain, TerrainConfig, WorldConfig, WorldGen};
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -18,7 +17,6 @@ fn main() {
     let pitch: f32 = args.get(8).and_then(|s| s.parse().ok()).unwrap_or(0.5);
 
     let gen = WorldGen::new(WorldConfig::new(seed, size));
-    let lib = PropLibrary::new();
     let spawn = gen.find_spawn();
     let gpu = Gpu::headless().expect("gpu");
     println!("adapter: {}", gpu.adapter_summary());
@@ -27,28 +25,18 @@ fn main() {
     let target = r.create_offscreen_target(w, h);
     let mut frame = Frame::default();
 
-    let c = ChunkCoord::from_tile(spawn.x, spawn.y);
-    let t = Instant::now();
-    for dz in -radius..=radius {
-        for dx in -radius..=radius {
-            let cc = ChunkCoord::new(c.x + dx, c.z + dz);
-            if !gen.config().contains_chunk(cc) { continue; }
-            let d = gen.generate_chunk(cc);
-            let lod = ((dx.abs().max(dz.abs()) - 2).max(0) / 2).min(3) as u8;
-            let m = build_chunk_mesh(&d, lod, &lib, &MeshOptions::default());
-            if let Some(id) = r.create_mesh(&m.opaque) {
-                frame.draw_world_mesh(id);
-                if dx.abs() <= 3 && dz.abs() <= 3 { frame.draw_shadow_caster(id); }
-            }
-        }
-    }
-    println!("chunks: {:?}", t.elapsed());
     let focus = vec3(spawn.x as f32 + 0.5, gen.height(spawn.x as f32 + 0.5, spawn.y as f32 + 0.5), spawn.y as f32 + 0.5);
+    let gen = std::sync::Arc::new(gen);
+    let mut terrain = Terrain::new(gen.clone(), TerrainConfig { view_distance: radius as f32 * 32.0, ..Default::default() });
+    let t = Instant::now();
+    let ok = terrain.load_blocking(&mut r, focus, std::time::Duration::from_secs(120));
+    println!("terrain: {:?} settled={ok} {:?}", t.elapsed(), terrain.stats());
     let eye = focus + vec3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()) * dist;
     frame.camera = Camera::look_at(eye, focus + Vec3::Y * 1.3, 50f32.to_radians(), w as f32 / h as f32);
     frame.env = Environment::at_time(hour);
     frame.focus = focus;
     frame.time = 1.0;
+    terrain.collect(&mut frame);
     frame.ui.screen = vec2(w as f32, h as f32);
     frame.ui.text_shadowed(12.0, 12.0, &format!("Xenon  seed {seed}  spawn {},{}  {:.0}h", spawn.x, spawn.y, hour), 2.0, xenon::color::Color::WHITE);
     let t = Instant::now();
