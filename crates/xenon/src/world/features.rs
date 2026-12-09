@@ -784,7 +784,7 @@ fn choose_sites(s: &Survey, drainage: &Drainage, seed: u32) -> Vec<Settlement> {
     let world = vec2((s.nx - 1) as f32 * step, (s.nz - 1) as f32 * step);
     let land_cells = (0..s.nx * s.nz).filter(|&c| s.is_land(c)).count();
     let land_tiles = land_cells as f32 * step * step;
-    let wanted = ((land_tiles / (480.0 * 480.0)).round() as usize).clamp(1, 48);
+    let wanted = ((land_tiles / (480.0 * 480.0)).round() as usize).clamp(1, 160);
     let spacing = (world.min_element() / 6.0).clamp(90.0, 300.0);
     let mut rng = Rng::new(seed as u64);
 

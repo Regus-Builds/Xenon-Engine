@@ -28,6 +28,7 @@ pub struct Options {
     pub frames: u32,
     pub screenshot: Option<String>,
     pub camera: Option<(f32, f32, f32)>,
+    pub start: Option<IVec2>,
 }
 
 impl Default for Options {
@@ -43,6 +44,7 @@ impl Default for Options {
             frames: 90,
             screenshot: None,
             camera: None,
+            start: None,
         }
     }
 }
@@ -111,7 +113,7 @@ impl Sandbox {
                 ..Default::default()
             },
         );
-        let spawn = gen.find_spawn();
+        let spawn = opts.start.unwrap_or_else(|| gen.find_spawn());
         let spawn_pos = vec3(spawn.x as f32 + 0.5, 0.0, spawn.y as f32 + 0.5);
         // Load the surroundings before the first frame so the player never
         // sees an empty world; anything still missing streams in afterwards.

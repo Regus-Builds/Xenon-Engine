@@ -22,6 +22,7 @@ WORLD:
     --view <TILES>        View distance in tiles (default 400)
     --time <HOURS>        Starting time of day, 0-24 (default 10)
     --npcs <N>            Number of wandering villagers (default 24)
+    --start <X,Z>         Start at this tile instead of the main village
 
 WINDOW:
     --width <PX>          Window width (default 1280)
@@ -108,6 +109,18 @@ fn parse_args() -> Result<(Options, AppConfig), String> {
                     return Err(format!("--camera: '{v}' is not YAW,PITCH,DIST"));
                 }
                 opts.camera = Some((parts[0].to_radians(), parts[1].to_radians(), parts[2]));
+            }
+            "--start" => {
+                let v = value("--start")?;
+                let parts: Vec<i32> = v
+                    .split(',')
+                    .map(|p| p.trim().parse::<i32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--start: '{v}' is not X,Z"))?;
+                if parts.len() != 2 {
+                    return Err(format!("--start: '{v}' is not X,Z"));
+                }
+                opts.start = Some(xenon::math::ivec2(parts[0], parts[1]));
             }
             other => return Err(format!("unknown option '{other}' (try --help)")),
         }
