@@ -36,7 +36,8 @@ AUTOMATION:
                           and exit (works without a GPU via software rendering)
     --frames <N>          Frames to simulate when headless (default 90)
     --screenshot <PATH>   Where the headless screenshot goes (default
-                          xenon-sandbox.png)
+                          xenon-sandbox.png); with --benchmark in a window,
+                          also saves the final frame there
     --camera <YAW,PITCH,DIST>
                           Starting camera orbit, angles in degrees
 
@@ -95,7 +96,7 @@ fn parse_args() -> Result<(Options, AppConfig), String> {
             }
             "--headless" => opts.headless = true,
             "--frames" => opts.frames = num("--frames", value("--frames")?)?,
-            "--screenshot" => opts.screenshot = value("--screenshot")?,
+            "--screenshot" => opts.screenshot = Some(value("--screenshot")?),
             "--camera" => {
                 let v = value("--camera")?;
                 let parts: Vec<f32> = v
@@ -137,7 +138,7 @@ fn main() {
 
 fn run_headless(opts: Options, app: AppConfig) -> Result<(), xenon::app::AppError> {
     let frames = opts.frames;
-    let path = opts.screenshot.clone();
+    let path = opts.screenshot.clone().unwrap_or_else(|| "xenon-sandbox.png".into());
     let benchmark = opts.benchmark;
     let start = std::time::Instant::now();
     let mut headless = Headless::new(&app, move |engine| Sandbox::new(engine, opts))?;

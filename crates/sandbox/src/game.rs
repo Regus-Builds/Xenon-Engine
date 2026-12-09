@@ -26,7 +26,7 @@ pub struct Options {
     pub benchmark: Option<f32>,
     pub headless: bool,
     pub frames: u32,
-    pub screenshot: String,
+    pub screenshot: Option<String>,
     pub camera: Option<(f32, f32, f32)>,
 }
 
@@ -41,7 +41,7 @@ impl Default for Options {
             benchmark: None,
             headless: false,
             frames: 90,
-            screenshot: "xenon-sandbox.png".into(),
+            screenshot: None,
             camera: None,
         }
     }
@@ -56,7 +56,8 @@ struct Npc {
 }
 
 struct Benchmark {
-    remaining: f32,
+    seconds: f32,
+    started: std::time::Instant,
     frame_times: Vec<f32>,
     last: std::time::Instant,
 }
@@ -163,7 +164,8 @@ impl Sandbox {
 
         let hud = Hud::new(&mut engine.renderer, &gen);
         let benchmark = opts.benchmark.map(|seconds| Benchmark {
-            remaining: seconds,
+            seconds,
+            started: std::time::Instant::now(),
             frame_times: Vec::new(),
             last: std::time::Instant::now(),
         });
@@ -564,9 +566,11 @@ impl Game for Sandbox {
                 b.frame_times.push((now - b.last).as_secs_f32());
             }
             b.last = now;
-            b.remaining -= dt;
-            if b.remaining <= 0.0 && !engine.is_headless() {
+            if b.started.elapsed().as_secs_f32() >= b.seconds && !engine.is_headless() {
                 self.print_report(engine);
+                if let Some(path) = &self.opts.screenshot {
+                    engine.request_screenshot(path);
+                }
                 engine.quit();
             }
         }
@@ -611,6 +615,7 @@ impl Game for Sandbox {
     fn render(&mut self, engine: &mut Engine, frame: &mut Frame) {
         frame.camera = self.camera.camera(engine.renderer.aspect());
         frame.focus = self.player.mover.position;
+        frame.reveal_radius = 0.16;
 
         let view = self.terrain.config().view_distance;
         let mut env = Environment::at_time(self.clock);

@@ -127,6 +127,7 @@ struct Globals {
     focus: [f32; 4],
     misc: [f32; 4],
     shadow_params: [f32; 4],
+    reveal: [f32; 4],
 }
 
 #[repr(C)]
@@ -1204,6 +1205,18 @@ impl Renderer {
         let shadow_view_proj = light_proj * snap * light_view;
 
         let v4 = |v: Vec3, w: f32| [v.x, v.y, v.z, w];
+        // The see-through window is centred on the focus's chest height.
+        let viewport = vec2(self.width as f32, self.height as f32);
+        let reveal_at = frame.focus + Vec3::Y;
+        let reveal = match cam.world_to_screen(reveal_at, viewport) {
+            Some(p) if frame.reveal_radius > 0.0 => [
+                p.x,
+                p.y,
+                frame.reveal_radius * viewport.y,
+                cam.position.distance(reveal_at),
+            ],
+            _ => [0.0; 4],
+        };
         Globals {
             view_proj: cam.view_proj().to_cols_array_2d(),
             shadow_view_proj: shadow_view_proj.to_cols_array_2d(),
@@ -1223,6 +1236,7 @@ impl Renderer {
             focus: v4(frame.focus, radius),
             misc: [env.wind, frame.far_inner_radius, self.width as f32, self.height as f32],
             shadow_params: [1.0 / shadow_size, texel * 1.6, 0.0, 0.0],
+            reveal,
         }
     }
 

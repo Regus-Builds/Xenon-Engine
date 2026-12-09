@@ -107,6 +107,7 @@ pub struct Time {
     pub frame: u64,
     /// Smoothed frames per second.
     pub fps: f32,
+    smoothed_delta: f32,
 }
 
 impl Time {
@@ -114,9 +115,15 @@ impl Time {
         self.delta = dt;
         self.elapsed += dt;
         self.frame += 1;
-        if raw_dt > 0.0 {
-            let instant = 1.0 / raw_dt;
-            self.fps = if self.fps == 0.0 { instant } else { lerp(self.fps, instant, 0.06) };
+        // The first frame's time is start-up noise; smooth frame *time*
+        // from the second onwards (averaging rates would favour spikes).
+        if self.frame >= 2 && raw_dt > 0.0 {
+            self.smoothed_delta = if self.smoothed_delta == 0.0 {
+                raw_dt
+            } else {
+                lerp(self.smoothed_delta, raw_dt, 0.1)
+            };
+            self.fps = 1.0 / self.smoothed_delta;
         }
     }
 }

@@ -31,6 +31,10 @@ struct Globals {
     misc: vec4<f32>,
     // x = 1 / shadow map size, y = normal offset bias.
     shadow_params: vec4<f32>,
+    // The see-through window that keeps the focus visible: xy = its centre
+    // in pixels, z = its radius in pixels (0 disables), w = distance from
+    // the camera to the focus.
+    reveal: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> G: Globals;

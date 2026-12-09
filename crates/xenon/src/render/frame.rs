@@ -143,6 +143,11 @@ pub struct Frame {
     /// Distant-terrain meshes are not drawn closer than this to the focus,
     /// where detailed chunks take over.
     pub far_inner_radius: f32,
+    /// Radius, as a fraction of the viewport height, of a see-through
+    /// window cut into scenery that stands between the camera and the
+    /// focus. Zero (the default) disables it; around 0.15 suits a
+    /// third-person camera.
+    pub reveal_radius: f32,
     pub(crate) world: Vec<MeshId>,
     pub(crate) shadow_world: Vec<MeshId>,
     pub(crate) far: Vec<MeshId>,
@@ -164,6 +169,7 @@ impl Default for Frame {
             time: 0.0,
             focus: Vec3::ZERO,
             far_inner_radius: 0.0,
+            reveal_radius: 0.0,
             world: Vec::new(),
             shadow_world: Vec::new(),
             far: Vec::new(),
