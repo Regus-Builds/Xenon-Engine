@@ -267,6 +267,19 @@ impl Overview {
         Modified { height, water, flags }
     }
 
+    /// How strongly a tile with the given feature bits pulls the blended
+    /// ground colour of the vertices around it towards its own colour.
+    #[inline]
+    pub(crate) fn color_weight(feature: u8) -> u32 {
+        if feature & (feature::ROAD | feature::PAVED) != 0 {
+            4
+        } else if feature & feature::RIVERBED != 0 {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Ground colour of a tile whose corners share the given feature bits.
     pub(crate) fn tile_color(&self, feature: u8, natural: Color, tx: i32, tz: i32, seed: u32) -> Color {
         if feature == 0 {

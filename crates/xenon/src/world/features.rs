@@ -604,8 +604,10 @@ impl Features {
         if bits & feature::RIVERBED != 0 {
             tile.ground = Ground::Sand;
         } else if bits & feature::PAVED != 0 {
+            // Paving keeps its own colour tile by tile, which shows the
+            // cobble pattern; dirt roads blend softly into their verges.
             tile.ground = Ground::Paving;
-            tile.flags |= flags::ROAD;
+            tile.flags |= flags::ROAD | flags::OVERLAY;
         } else if bits & feature::ROAD != 0 {
             tile.ground = Ground::Path;
             tile.flags |= flags::ROAD;

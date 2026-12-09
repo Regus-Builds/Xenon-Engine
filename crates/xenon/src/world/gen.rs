@@ -330,23 +330,28 @@ impl WorldGen {
 
         // --- 3. Blended vertex colours --------------------------------------
         // Each vertex takes the average of the 4x4 tiles around it, the same
-        // soft "underlay" blending classic tile-based 3D games use.
+        // soft "underlay" blending classic tile-based 3D games use. Roads
+        // and the like count for more than the ground they cross, so that
+        // a path two tiles wide still reads as a path.
         let mut vertex_colors = vec![[0u8; 3]; VERTEX_GRID * VERTEX_GRID];
         for vz in 0..VERTEX_GRID {
             for vx in 0..VERTEX_GRID {
                 let px = vx + PAD as usize;
                 let pz = vz + PAD as usize;
                 let mut sum = [0u32; 3];
+                let mut total = 0;
                 for dz in 0..4 {
                     for dx in 0..4 {
                         let t = &pad_tiles[(pz + dz - 2) * nt + (px + dx - 2)];
-                        sum[0] += t.color.r as u32;
-                        sum[1] += t.color.g as u32;
-                        sum[2] += t.color.b as u32;
+                        let w = Overview::color_weight(t.feature);
+                        sum[0] += t.color.r as u32 * w;
+                        sum[1] += t.color.g as u32 * w;
+                        sum[2] += t.color.b as u32 * w;
+                        total += w;
                     }
                 }
                 vertex_colors[vz * VERTEX_GRID + vx] =
-                    [(sum[0] / 16) as u8, (sum[1] / 16) as u8, (sum[2] / 16) as u8];
+                    [(sum[0] / total) as u8, (sum[1] / total) as u8, (sum[2] / total) as u8];
             }
         }
 
