@@ -24,25 +24,26 @@ writing that is:
 
 | Suite | Tests | Needs a GPU? |
 |---|---|---|
-| `xenon` unit tests | 87 | no |
+| `xenon` unit tests | 93 | no |
 | `tests/world_features.rs` | 5 | no |
-| `tests/gpu_smoke.rs` | 6 | yes (see below) |
-| `sandbox` end-to-end tests | 7 | yes (see below) |
+| `tests/gpu_smoke.rs` | 7 | yes (see below) |
+| `sandbox` end-to-end tests | 8 | yes (see below) |
 | doc tests | 2 | no |
 
 The GPU smoke tests render off-screen and check the pixels: pipelines
 build, a mesh appears over the sky, the ocean renders, a skinned character
-renders and animates, terrain streams and answers queries, and a headless
-game walks a character to a goal.
+and a four-legged animal render and animate, terrain streams and answers
+queries, and a headless game walks a character to a goal.
 
 The sandbox tests start the whole demo without a window and play it with
 synthetic mouse and keyboard input: the player spawns in a village, a click
 on the ground walks there, WASD walks and stops, a minimap click sets a
 route, the overlays toggle and Escape closes the map before quitting, the
-clock runs and can be changed (and noon is brighter than night), and
-villagers wander and wave back when clicked.
+clock runs and can be changed (and noon is brighter than night),
+villagers wander and wave back when clicked, and herds graze and wander
+while a deer bolts from the player.
 
-If no graphics adapter can be found those thirteen tests print `SKIPPED`
+If no graphics adapter can be found those fifteen tests print `SKIPPED`
 and pass, so that the suite stays usable on bare machines. To make sure
 they really ran on your GPU, turn a missing adapter into a failure and show
 their output:
@@ -87,6 +88,12 @@ times slower. What you should see and can try:
 - [ ] Walk behind a tree or a house: a dithered window opens so you can
       still see the character.
 - [ ] Click a villager: they turn, wave and greet you.
+- [ ] Walk out of the village: sheep, cattle and pigs stand in small herds
+      in the fields around it, strolling a few steps or lowering their
+      heads to graze. Their legs keep pace with the ground (no sliding).
+- [ ] Further out (try the woods a minute's run away) there are deer and
+      the odd wolf. Walk up to a deer: within about seven tiles it gallops
+      off. Wolves ignore you.
 - [ ] Click on the **minimap**: the character walks there.
 - [ ] **M** shows the world map with rivers, roads, villages and "You".
 - [ ] Follow the dirt road out of the village; it leads to the next one,
@@ -152,10 +159,14 @@ Renders without opening a window - handy over SSH:
 cargo run --release --bin sandbox -- --headless --screenshot shot.png
 cargo run --release --bin sandbox -- --headless --start 2672,2160 --camera 20,40,55 --screenshot river.png
 cargo run --release -p xenon --example worldmap -- 1 128 map.png
+cargo run --release -p xenon --example bestiary -- --screenshot bestiary.png
 ```
 
 The first two write a 1280x720 PNG; the third writes the world map of seed
-1 and lists its villages without touching the GPU at all.
+1 and lists its villages without touching the GPU at all; the fourth
+writes a line-up of the person and the animals in mid-stride. Without
+`--screenshot` the bestiary opens a window: Space steps through idle,
+walk, run and wave/graze for every body at once.
 
 ## 5. If something goes wrong
 
@@ -177,7 +188,8 @@ These are not bugs to report - they are simply not built yet:
   This is an engine and a walking-around demo, not a game.
 - Buildings are solid; there are no interiors or doors that open.
 - Rivers are crossed at fords; there are no bridges.
-- One character rig (humanoid); no animals or monsters.
+- Animals only wander, graze and (deer) flee: there is no herding,
+  hunting or combat, and animals and people walk through one another.
 - Level-of-detail changes pop rather than fade, and cliffs can show small
   seams where chunks of different detail meet.
 - Everything has only been run on a software renderer so far (see above),

@@ -211,15 +211,40 @@ impl Mover {
     }
 }
 
-/// An animated humanoid that walks the world.
+/// Ground covered by one full cycle of a body's walk and run clips, in
+/// tiles. [`Character`] plays those clips at the rate that matches its
+/// speed, so that feet do not slide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gait {
+    pub walk_stride: f32,
+    pub run_stride: f32,
+}
+
+impl Gait {
+    /// The gait of [`crate::character::humanoid_clips`] for a body height.
+    pub fn humanoid(height: f32) -> Self {
+        Gait {
+            walk_stride: WALK_STRIDE * height,
+            run_stride: RUN_STRIDE * height,
+        }
+    }
+}
+
+/// An animated body that walks the world: a person, or with
+/// [`Character::with_gait`] any rig that has `idle`, `walk` and `run`
+/// clips, such as the animals of [`crate::creature`].
 pub struct Character {
     pub mover: Mover,
     pub animator: Animator,
     pub mesh: SkinnedMeshId,
     /// Colour multiplier (linear RGB).
     pub tint: [f32; 4],
-    /// Body height, used to match stride length to speed.
+    /// Height of the body, for picking and for placing labels above it.
     pub height: f32,
+    /// Stride lengths, used to match the walk and run clips to the speed.
+    pub gait: Gait,
+    /// Radius of the upright box [`Character::pick`] tests against.
+    pub pick_radius: f32,
     emote: Emote,
 }
 
@@ -245,8 +270,16 @@ impl Character {
             mesh,
             tint: [1.0; 4],
             height,
+            gait: Gait::humanoid(height),
+            pick_radius: height * 0.28,
             emote: Emote::None,
         }
+    }
+
+    /// Uses the stride lengths of a different body plan.
+    pub fn with_gait(mut self, gait: Gait) -> Self {
+        self.gait = gait;
+        self
     }
 
     /// Plays a one-shot clip (for example [`clip::WAVE`]). A character that
@@ -306,7 +339,7 @@ impl Character {
             // Switch gait on actual speed, and pace the cycle to the ground
             // covered so feet do not slide.
             let run = speed > (self.mover.walk_speed + self.mover.run_speed) * 0.5;
-            let stride = if run { RUN_STRIDE } else { WALK_STRIDE } * self.height;
+            let stride = if run { self.gait.run_stride } else { self.gait.walk_stride }.max(1e-3);
             self.animator.play(if run { clip::RUN } else { clip::WALK }, 0.18);
             self.animator.speed = (speed / stride).clamp(0.4, 3.0);
         } else {
@@ -327,7 +360,7 @@ impl Character {
     /// Distance along `ray` at which it hits this character (a rough
     /// capsule test), for clicking on characters.
     pub fn pick(&self, ray: &Ray) -> Option<f32> {
-        let r = self.height * 0.28;
+        let r = self.pick_radius;
         let b = Aabb::new(
             self.mover.position - vec3(r, 0.0, r),
             self.mover.position + vec3(r, self.height * 1.05, r),

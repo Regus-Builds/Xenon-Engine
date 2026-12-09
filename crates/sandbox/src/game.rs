@@ -1,17 +1,20 @@
-//! The sandbox game: a player character, wandering villagers and a world
-//! to walk around in.
+//! The sandbox game: a player character, wandering villagers, grazing
+//! herds and wary wildlife, and a world to walk around in.
 
 use crate::hud::Hud;
 use std::sync::Arc;
 use std::time::Duration;
-use xenon::actor::Character;
+use xenon::actor::{Character, Gait};
+use xenon::anim::Rig;
 use xenon::app::{Engine, Game};
 use xenon::camera::OrbitCamera;
 use xenon::character::{build_humanoid, clip, humanoid_rig, Hair, HumanoidStyle};
 use xenon::color::{hex, rgba, Color};
+use xenon::creature::{self, build_quadruped, quadruped_gait, quadruped_rig, QuadrupedStyle};
 use xenon::input::{KeyCode, MouseButton};
 use xenon::math::*;
-use xenon::render::{Environment, Frame, Ui};
+use xenon::render::{Environment, Frame, SkinnedMeshId, Ui};
+use xenon::world::chunk::flags;
 use xenon::world::nav::{can_step, PathOptions};
 use xenon::world::{Terrain, TerrainConfig, WorldConfig, WorldGen};
 
@@ -23,6 +26,7 @@ pub struct Options {
     pub view_distance: f32,
     pub start_hour: f32,
     pub npcs: usize,
+    pub animals: usize,
     pub benchmark: Option<f32>,
     pub headless: bool,
     pub frames: u32,
@@ -39,6 +43,7 @@ impl Default for Options {
             view_distance: 400.0,
             start_hour: 10.0,
             npcs: 24,
+            animals: 40,
             benchmark: None,
             headless: false,
             frames: 90,
@@ -57,6 +62,55 @@ struct Npc {
     wait: f32,
 }
 
+/// How an animal reacts to the player.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Temper {
+    /// Farm animals: take no notice.
+    Placid,
+    /// Deer: bolt when the player comes close.
+    Skittish,
+    /// Wolves: roam widely and fear nothing.
+    Bold,
+}
+
+/// One kind of animal: a body shared by every animal of that kind, and
+/// how it behaves.
+struct Species {
+    mesh: SkinnedMeshId,
+    rig: Arc<Rig>,
+    gait: Gait,
+    height: f32,
+    pick_radius: f32,
+    walk_speed: f32,
+    run_speed: f32,
+    temper: Temper,
+    /// How far from home it strolls, in tiles.
+    range: i32,
+    /// How often it lowers its head to graze instead of strolling.
+    grazes: f32,
+}
+
+struct Animal {
+    character: Character,
+    species: usize,
+    /// The middle of the patch it wanders around.
+    home: IVec2,
+    /// Seconds until it next does something.
+    wait: f32,
+}
+
+/// Indices into the species list built by [`Sandbox::species`].
+mod kind {
+    pub const SHEEP: usize = 0;
+    pub const WHITE_SHEEP: usize = 1;
+    pub const COW: usize = 2;
+    pub const BROWN_COW: usize = 3;
+    pub const PIG: usize = 4;
+    pub const DOE: usize = 5;
+    pub const STAG: usize = 6;
+    pub const WOLF: usize = 7;
+}
+
 struct Benchmark {
     seconds: f32,
     started: std::time::Instant,
@@ -70,6 +124,8 @@ pub struct Sandbox {
     terrain: Terrain,
     player: Character,
     npcs: Vec<Npc>,
+    species: Vec<Species>,
+    animals: Vec<Animal>,
     camera: OrbitCamera,
     hud: Hud,
     rng: Rng,
@@ -157,6 +213,10 @@ impl Sandbox {
             });
         }
 
+        let species = Self::species(engine);
+        let animals = Self::spawn_animals(&species, &terrain, &gen, spawn, opts.animals, opts.seed);
+        log::info!("population: {} villagers, {} animals", npcs.len(), animals.len());
+
         let mut camera = OrbitCamera::new(player.mover.position);
         camera.far = 6000.0;
         camera.max_distance = 90.0;
@@ -181,6 +241,8 @@ impl Sandbox {
             terrain,
             player,
             npcs,
+            species,
+            animals,
             camera,
             hud,
             rng,
@@ -203,6 +265,157 @@ impl Sandbox {
             .expect("humanoid meshes are never empty");
         let rig = Arc::new(humanoid_rig(style.height));
         Character::new(mesh, rig, style.height, tile, terrain)
+    }
+
+    /// Builds one body for each kind of animal, in the order of [`kind`].
+    fn species(engine: &mut Engine) -> Vec<Species> {
+        let sheep = QuadrupedStyle::sheep();
+        let cow = QuadrupedStyle::cow();
+        let table = [
+            (sheep, Temper::Placid, 1.0, 3.6, 6, 0.6),
+            (
+                QuadrupedStyle {
+                    face: hex(0xe4dccb),
+                    nose: hex(0xcfa69c),
+                    legs: hex(0xe4dccb),
+                    ..sheep
+                },
+                Temper::Placid,
+                1.0,
+                3.6,
+                6,
+                0.6,
+            ),
+            (cow, Temper::Placid, 0.9, 3.2, 7, 0.65),
+            (
+                QuadrupedStyle {
+                    coat: hex(0x8a5a36),
+                    belly: hex(0x7a4e2e),
+                    face: hex(0x8a5a36),
+                    legs: hex(0x7a4e2e),
+                    patches: Some(hex(0xe9e2d2)),
+                    ..cow
+                },
+                Temper::Placid,
+                0.9,
+                3.2,
+                7,
+                0.65,
+            ),
+            (QuadrupedStyle::pig(), Temper::Placid, 1.1, 3.4, 5, 0.5),
+            (QuadrupedStyle::doe(), Temper::Skittish, 1.3, 6.2, 12, 0.5),
+            (QuadrupedStyle::deer(), Temper::Skittish, 1.3, 6.2, 12, 0.45),
+            (QuadrupedStyle::wolf(), Temper::Bold, 1.7, 5.6, 22, 0.12),
+        ];
+        table
+            .into_iter()
+            .map(|(style, temper, walk_speed, run_speed, range, grazes)| Species {
+                mesh: engine
+                    .renderer
+                    .create_skinned_mesh(&build_quadruped(&style))
+                    .expect("animal meshes are never empty"),
+                rig: Arc::new(quadruped_rig(&style)),
+                gait: quadruped_gait(&style),
+                height: style.standing_height(),
+                pick_radius: style.length * 0.4,
+                walk_speed,
+                run_speed,
+                temper,
+                range,
+                grazes,
+            })
+            .collect()
+    }
+
+    /// Scatters herds of farm animals around the nearby settlements and
+    /// deer and wolves through the country beyond.
+    fn spawn_animals(species: &[Species], terrain: &Terrain, gen: &WorldGen, spawn: IVec2, count: usize, seed: u64) -> Vec<Animal> {
+        // Its own random stream, so the villagers do not depend on it.
+        let mut rng = Rng::new(seed ^ 0xbea5_7135);
+        let villages: Vec<(IVec2, f32)> = gen
+            .overview()
+            .settlements()
+            .iter()
+            .filter(|s| (s.center - spawn).abs().max_element() < 160)
+            .map(|s| (s.center, s.radius))
+            .collect();
+        // Open, walkable ground outside any settlement and off the roads.
+        let pasture = |t: IVec2| {
+            terrain.is_walkable(t.x, t.y)
+                && terrain
+                    .tile(t.x, t.y)
+                    .is_some_and(|tile| !tile.has(flags::SETTLEMENT | flags::ROAD))
+        };
+
+        let mut animals = Vec::new();
+        let mut attempts = 0;
+        while animals.len() < count && attempts < count * 30 + 30 {
+            attempts += 1;
+            // Farm herds keep to the fields around a village; wild ones to
+            // the country further out.
+            let farm = !villages.is_empty() && rng.chance(0.6);
+            let (center, herd): (IVec2, Vec<usize>) = if farm {
+                let (village, radius) = *rng.pick(&villages);
+                let angle = rng.range(0.0, std::f32::consts::TAU);
+                let out = radius + rng.range(7.0, 26.0);
+                let center = village + ivec2((angle.cos() * out) as i32, (angle.sin() * out) as i32);
+                let roll = rng.f32();
+                let size = rng.int(3, 6) as usize;
+                let herd = if roll < 0.45 {
+                    (0..size).map(|_| if rng.chance(0.7) { kind::SHEEP } else { kind::WHITE_SHEEP }).collect()
+                } else if roll < 0.8 {
+                    (0..size.min(4)).map(|_| if rng.chance(0.6) { kind::COW } else { kind::BROWN_COW }).collect()
+                } else {
+                    vec![kind::PIG; size.min(4)]
+                };
+                (center, herd)
+            } else {
+                let center = spawn + ivec2(rng.int(-110, 110), rng.int(-110, 110));
+                if (center - spawn).abs().max_element() < 28 {
+                    continue;
+                }
+                let herd = if rng.chance(0.72) {
+                    let mut herd = vec![kind::DOE; rng.int(2, 4) as usize];
+                    if rng.chance(0.7) {
+                        herd.push(kind::STAG);
+                    }
+                    herd
+                } else {
+                    vec![kind::WOLF; rng.int(1, 2) as usize]
+                };
+                (center, herd)
+            };
+            if !pasture(center) {
+                continue;
+            }
+            log::debug!("herd of {} around tile {},{}", herd.len(), center.x, center.y);
+            for species_index in herd {
+                if animals.len() >= count {
+                    break;
+                }
+                // A few tries to find each member a free spot near the centre.
+                let spot = (0..8)
+                    .map(|_| center + ivec2(rng.int(-4, 4), rng.int(-4, 4)))
+                    .find(|t| pasture(*t) && !animals.iter().any(|a: &Animal| a.character.mover.tile() == *t));
+                let Some(tile) = spot else { continue };
+                let s = &species[species_index];
+                let mut character = Character::new(s.mesh, s.rig.clone(), s.height, tile, terrain).with_gait(s.gait);
+                character.pick_radius = s.pick_radius;
+                character.mover.yaw = rng.range(0.0, std::f32::consts::TAU);
+                character.mover.walk_speed = s.walk_speed * rng.range(0.9, 1.1);
+                character.mover.run_speed = s.run_speed * rng.range(0.92, 1.08);
+                // Slightly lighter or darker coats tell a herd's members apart.
+                let shade = rng.range(0.86, 1.06);
+                character.tint = [shade, shade, shade, 1.0];
+                animals.push(Animal {
+                    character,
+                    species: species_index,
+                    home: center,
+                    wait: rng.range(0.5, 9.0),
+                });
+            }
+        }
+        animals
     }
 
     fn ui_scale(engine: &Engine) -> f32 {
@@ -455,6 +668,59 @@ impl Sandbox {
         }
     }
 
+    fn update_animals(&mut self, dt: f32) {
+        let terrain = &self.terrain;
+        let player = self.player.mover.tile();
+        for animal in &mut self.animals {
+            let species = &self.species[animal.species];
+            let c = &mut animal.character;
+            let tile = c.mover.tile();
+            // Animals outside the loaded world simply wait.
+            if terrain.tile(tile.x, tile.y).is_none() {
+                continue;
+            }
+            let from_player = (tile - player).as_vec2();
+            let bolting = c.mover.is_moving() && c.mover.running;
+            if species.temper == Temper::Skittish && from_player.length() < 7.5 && !bolting {
+                // Run directly away, veering a little, and settle there.
+                let away = from_player.try_normalize().unwrap_or(Vec2::X);
+                let veer = vec2(-away.y, away.x) * self.rng.range(-6.0, 6.0);
+                let goal = tile + (away * self.rng.range(11.0, 17.0) + veer).round().as_ivec2();
+                let opts = PathOptions {
+                    max_range: 30,
+                    max_expansions: 1_500,
+                    allow_partial: true,
+                };
+                c.mover.running = true;
+                if c.mover.walk_to(terrain, goal, &opts) {
+                    animal.home = c.mover.destination().unwrap_or(goal);
+                    animal.wait = self.rng.range(2.0, 5.0);
+                }
+            } else if !c.mover.is_moving() {
+                animal.wait -= dt;
+                if animal.wait <= 0.0 && !c.is_emoting() {
+                    if self.rng.chance(species.grazes) {
+                        c.emote(creature::clip::GRAZE);
+                        animal.wait = self.rng.range(1.0, 6.0);
+                    } else {
+                        let r = species.range;
+                        let goal = animal.home + ivec2(self.rng.int(-r, r), self.rng.int(-r, r));
+                        let opts = PathOptions {
+                            max_range: r * 2 + 4,
+                            max_expansions: 1_500,
+                            allow_partial: false,
+                        };
+                        // Wolves lope now and then; everything else ambles.
+                        c.mover.running = species.temper == Temper::Bold && self.rng.chance(0.25);
+                        c.mover.walk_to(terrain, goal, &opts);
+                        animal.wait = self.rng.range(2.0, 10.0);
+                    }
+                }
+            }
+            c.update(dt, terrain);
+        }
+    }
+
     fn draw_hud(&mut self, engine: &Engine, frame: &mut Frame) {
         let scale = Self::ui_scale(engine);
         let ui = &mut frame.ui;
@@ -601,6 +867,7 @@ impl Game for Sandbox {
         self.terrain.update(&mut engine.renderer, self.player.mover.position);
         self.player.update(dt, &self.terrain);
         self.update_npcs(dt);
+        self.update_animals(dt);
 
         let sea = self.gen.config().sea_level;
         let terrain = &self.terrain;
@@ -644,6 +911,13 @@ impl Game for Sandbox {
             let p = npc.character.mover.position;
             if frustum.intersects_sphere(p + Vec3::Y, 2.5) && p.distance(frame.camera.position) < 260.0 {
                 npc.character.draw(frame);
+            }
+        }
+
+        for animal in &mut self.animals {
+            let p = animal.character.mover.position;
+            if frustum.intersects_sphere(p + Vec3::Y, 3.0) && p.distance(frame.camera.position) < 260.0 {
+                animal.character.draw(frame);
             }
         }
 
@@ -866,6 +1140,67 @@ mod tests {
         let day = app.render();
         let brightness = |px: &[u8]| px.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
         assert!(brightness(&day) > brightness(&night) * 2, "noon should be much brighter than 1am");
+    }
+
+    #[test]
+    fn herds_graze_and_wander_and_deer_bolt_from_the_player() {
+        let Some(mut app) = start() else { return };
+        assert!(app.game.animals.len() >= 10, "only {} animals found a place", app.game.animals.len());
+        for a in &app.game.animals {
+            let t = a.character.mover.tile();
+            assert!(app.game.terrain.is_walkable(t.x, t.y), "an animal was put on unwalkable tile {t}");
+        }
+
+        // Left alone for a while, some stroll and some graze.
+        let starts: Vec<IVec2> = app.game.animals.iter().map(|a| a.character.mover.tile()).collect();
+        let mut grazed = vec![false; starts.len()];
+        for _ in 0..30 * 40 {
+            app.update(DT);
+            for (a, g) in app.game.animals.iter().zip(&mut grazed) {
+                *g |= a.character.animator.current() == creature::clip::GRAZE;
+            }
+        }
+        let moved = app.game.animals.iter().zip(&starts).filter(|(a, s)| a.character.mover.tile() != **s).count();
+        let grazing = grazed.iter().filter(|g| **g).count();
+        assert!(moved >= 3, "only {moved} of {} animals went anywhere in 40 seconds", starts.len());
+        assert!(grazing >= 3, "only {grazing} of {} animals grazed in 40 seconds", starts.len());
+        for a in &app.game.animals {
+            let reach = app.game.species[a.species].range + 6;
+            let t = a.character.mover.tile();
+            assert!((t - a.home).abs().max_element() <= reach, "an animal strayed to {t}, home {}", a.home);
+            assert!(app.game.terrain.is_walkable(t.x, t.y));
+        }
+
+        // Put a doe a few steps from the player: she runs for it.
+        let me = app.game.player.mover.tile();
+        let spot = (2..6)
+            .flat_map(|r| [ivec2(r, 0), ivec2(0, r), ivec2(-r, 0), ivec2(0, -r), ivec2(r, r), ivec2(-r, -r)])
+            .map(|d| me + d)
+            .find(|t| app.game.terrain.is_walkable(t.x, t.y))
+            .expect("somewhere near the player to stand a deer");
+        let doe = {
+            let s = &app.game.species[kind::DOE];
+            let mut character = Character::new(s.mesh, s.rig.clone(), s.height, spot, &app.game.terrain).with_gait(s.gait);
+            character.mover.walk_speed = s.walk_speed;
+            character.mover.run_speed = s.run_speed;
+            Animal {
+                character,
+                species: kind::DOE,
+                home: spot,
+                wait: 30.0,
+            }
+        };
+        app.game.animals.push(doe);
+        let before = (spot - me).as_vec2().length();
+        app.update(DT);
+        let doe = app.game.animals.last().unwrap();
+        assert!(doe.character.mover.is_moving() && doe.character.mover.running, "the doe should bolt at once");
+        app.run(20, DT);
+        assert_eq!(app.game.animals.last().unwrap().character.animator.current(), clip::RUN);
+        app.run(30 * 4, DT);
+        let doe = app.game.animals.last().unwrap();
+        let after = (doe.character.mover.tile() - app.game.player.mover.tile()).as_vec2().length();
+        assert!(after > before + 5.0, "the doe only went from {before} to {after} tiles away");
     }
 
     #[test]

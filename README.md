@@ -5,8 +5,8 @@ terrain on a tile grid, chunky third-person characters, click-to-move, and
 large **finite** worlds that are generated procedurally from a seed.
 
 Written in Rust on [wgpu](https://wgpu.rs) (Vulkan, Metal, DirectX 12 or
-OpenGL), with no art assets at all - every tree, house, rock and character
-is built from code.
+OpenGL), with no art assets at all - every tree, house, rock, person and
+animal is built from code.
 
 ![A village](docs/images/village.png)
 
@@ -14,6 +14,7 @@ is built from code.
 |---|---|
 | ![Characters in the village square](docs/images/characters.png) | ![A river and a ford](docs/images/river.png) |
 | ![Dusk in a 16,384-tile world](docs/images/dusk.png) | ![World map of seed 1](docs/images/worldmap.png) |
+| ![Cattle and sheep at the edge of a village](docs/images/herd.png) | ![The procedural bodies](docs/images/animals.png) |
 
 ## Quick start
 
@@ -25,6 +26,8 @@ cargo run --release --bin sandbox
 ```
 
 This opens the sandbox: you start in the square of the largest village.
+Villagers stroll about, sheep, cattle and pigs graze in the fields around
+it, and further out there are deer (which run from you) and wolves.
 
 | Input | Action |
 |---|---|
@@ -50,6 +53,7 @@ cargo run --release --bin sandbox -- --benchmark 30            # autopilot + tim
 cargo run --release --bin sandbox -- --headless --screenshot shot.png   # no window needed
 cargo run --release -p xenon --example worldmap -- 7 256 map.png        # preview a seed's map
 cargo run --release -p xenon --example minimal                 # the ~100-line example game
+cargo run --release -p xenon --example bestiary                # every body and its animations
 ```
 
 **Testing:** see [docs/TESTING.md](docs/TESTING.md) for the full checklist.
@@ -89,6 +93,8 @@ configuration in this repository; everything runs locally.
 
 - Procedural humanoids (body shape, clothes, hair, hats, capes) with rigid
   skeletal animation: idle, walk, run and wave, cross-faded.
+- Procedural four-legged animals from one adjustable body plan - sheep,
+  cows, pigs, deer and wolves are presets - that walk, gallop and graze.
 - Tile-based movement with A* pathfinding, mouse picking and click-to-move.
 - A smoothed third-person orbit camera that stays out of the terrain.
 
@@ -134,7 +140,7 @@ fn main() {
 [`crates/xenon/examples/minimal.rs`](crates/xenon/examples/minimal.rs) is a
 complete game in about a hundred lines: a world, a walking character and a
 camera. [`crates/sandbox`](crates/sandbox) builds on the same pieces to add
-villagers, a minimap, a world map and a HUD.
+villagers, animals, a minimap, a world map and a HUD.
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the engine is put
 together, and `cargo doc -p xenon --open` gives the API reference.
 
@@ -154,7 +160,7 @@ together, and `cargo doc -p xenon --open` gives the API reference.
 crates/xenon/          the engine (library)
   src/render/          renderer and WGSL shaders
   src/world/           generation, streaming, pathfinding
-  examples/            minimal game, world map previewer
+  examples/            minimal game, world map previewer, bestiary
   tests/               integration tests (world features, GPU smoke tests)
 crates/sandbox/        the demo game (binary: sandbox)
 docs/                  architecture notes, testing guide, screenshots

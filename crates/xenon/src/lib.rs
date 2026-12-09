@@ -11,8 +11,9 @@
 //!   (camera, lighting, things to draw, 2D overlay) and it draws it.
 //! * [`world`] - the world generator, chunk streaming, tile queries and
 //!   pathfinding.
-//! * [`anim`], [`character`], [`actor`] - skeletons and clips, procedural
-//!   humanoids, and characters that walk the tile grid.
+//! * [`anim`], [`character`], [`creature`], [`actor`] - skeletons and
+//!   clips, procedural people and four-legged animals, and characters that
+//!   walk the tile grid.
 //! * [`camera`] - the third-person orbit camera.
 //! * [`input`], [`app`] - keyboard and mouse state and the window loop
 //!   (or a headless one) that drives a [`app::Game`].
@@ -37,6 +38,7 @@ pub mod app;
 pub mod camera;
 pub mod character;
 pub mod color;
+pub mod creature;
 pub mod image;
 pub mod input;
 pub mod math;

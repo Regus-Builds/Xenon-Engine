@@ -13,6 +13,7 @@ use xenon::app::{AppConfig, Engine, Game, Headless};
 use xenon::camera::Camera;
 use xenon::character::{build_humanoid, clip, humanoid_rig, HumanoidStyle};
 use xenon::color::hex;
+use xenon::creature::{self, build_quadruped, quadruped_rig, QuadrupedStyle};
 use xenon::math::*;
 use xenon::mesh::MeshBuilder;
 use xenon::render::{Environment, Frame, Gpu, Renderer, RendererConfig, TargetFormat};
@@ -159,6 +160,59 @@ fn skinned_characters_render_and_animate() {
         .filter(|i| differs(pixel(&idle, w, i % w, i / w), pixel(&run, w, i % w, i / w), 8))
         .count();
     assert!(moved > 150, "running changed only {moved} pixels");
+}
+
+/// The animation system is not tied to the humanoid: a four-legged body
+/// with its own skeleton goes through the same skinning path.
+#[test]
+fn four_legged_animals_render_and_animate() {
+    let (w, h) = (192, 128);
+    let Some(mut r) = renderer(w, h) else { return };
+    let target = r.create_offscreen_target(w, h);
+    let style = QuadrupedStyle::cow();
+    let mesh = r.create_skinned_mesh(&build_quadruped(&style)).expect("animals are not empty");
+    let mut anim = xenon::anim::Animator::new(Arc::new(quadruped_rig(&style)));
+
+    // Side on, so the animal fills the frame from nose (right) to tail.
+    let mut frame = Frame::default();
+    frame.camera = Camera::look_at(vec3(-4.6, 1.1, 0.1), vec3(0.0, 0.85, 0.1), 40f32.to_radians(), w as f32 / h as f32);
+    frame.env = Environment::at_time(12.0);
+    frame.env.ocean = false;
+    r.render(target.view(), &frame);
+    let empty = r.read_target(&target);
+
+    let mut shot = |anim: &mut xenon::anim::Animator, r: &mut Renderer| {
+        frame.clear();
+        frame.draw_skinned(mesh, anim.skin_matrices(Mat4::IDENTITY), [1.0; 4]);
+        r.render(target.view(), &frame);
+        r.read_target(&target)
+    };
+    let covered = |img: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| differs(pixel(img, w, x, y), pixel(&empty, w, x, y), 8))
+            .count()
+    };
+    anim.play(creature::clip::IDLE, 0.0);
+    anim.update(0.0);
+    let standing = shot(&mut anim, &mut r);
+    let total = covered(&standing, 0, w, 0, h);
+    assert!(total > 2500, "the cow covers only {total} pixels");
+    // Wider than tall: a body on four legs, not a column.
+    let cols = (0..w).filter(|&x| covered(&standing, x, x + 1, 0, h) > 0).count();
+    let rows = (0..h).filter(|&y| covered(&standing, 0, w, y, y + 1) > 0).count();
+    assert!(cols as f32 > rows as f32 * 1.2, "the cow is {cols} px wide and {rows} px tall");
+
+    // Grazing brings the head down in front of the forelegs: more of the
+    // lower right of the picture is cow, less of the upper right.
+    anim.play(creature::clip::GRAZE, 0.0);
+    anim.update(3.0);
+    let grazing = shot(&mut anim, &mut r);
+    let front = w * 13 / 20;
+    let (high, low) = (|img: &[u8]| covered(img, front, w, 0, h / 2), |img: &[u8]| covered(img, front, w, h * 11 / 20, h));
+    eprintln!("head high {} -> {}, low {} -> {}", high(&standing), high(&grazing), low(&standing), low(&grazing));
+    assert!(low(&grazing) > low(&standing) + 60, "grazing should put the head near the ground: {} vs {}", low(&standing), low(&grazing));
+    assert!(high(&grazing) + 60 < high(&standing), "grazing should take the head down from where it was: {} vs {}", high(&standing), high(&grazing));
 }
 
 #[test]

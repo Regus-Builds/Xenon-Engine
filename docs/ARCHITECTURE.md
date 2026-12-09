@@ -20,6 +20,7 @@ app        window loop / headless runner, drives a Game
 input      keyboard + mouse state per frame
 actor      Mover (tile path following), Character (mover + animator + mesh)
 character  procedural humanoid: skeleton, mesh, clips
+creature   procedural four-legged animals: skeleton, mesh, clips
 anim       Skeleton, Clip, Animator (cross-fading)
 camera     Camera, OrbitCamera (third person)
 world      WorldGen, Overview, Features, ChunkData, mesher, Terrain, nav
@@ -143,10 +144,20 @@ to the rest pose and are generated from small functions of the cycle
 phase, so one walk cycle fits any body proportions. `anim::Animator`
 cross-fades between clips.
 
+`creature::build_quadruped(style)` does the same for a four-legged body
+plan with thirteen bones. One `QuadrupedStyle` (leg, body, neck and head
+proportions, ears, horns, tail, fleece, coat colours) covers sheep, cows,
+pigs, deer and wolves; its clips are a four-beat walk, a bounding gallop
+and a graze that works out from the proportions how far the neck must
+swing - and how far the animal must bow - for the nose to reach the grass.
+
 `actor::Mover` glides from tile centre to tile centre along a path;
 `actor::Character` ties a mover to an animator, picks idle/walk/run from
 the actual speed and scales the cycle to the ground covered so feet do not
-slide.
+slide. It works with any rig that has clips of those names: each body
+plan supplies its stride lengths as an `actor::Gait`. One-shot clips
+(`Character::emote`) wait for the character to come to rest and are
+cancelled by the next order to move.
 
 ## Adding things
 
@@ -158,8 +169,12 @@ slide.
 - **A new animation**: add a `Clip::from_fn` in
   `character::humanoid_clips` and play it with `Character::emote` or
   `Animator::play`.
+- **A new animal**: start from a `QuadrupedStyle` preset and change its
+  proportions and colours (`examples/bestiary.rs` shows them all side by
+  side).
 - **A new kind of creature**: build a `Skeleton`, a skinned mesh with
-  `MeshBuilder::bone`, and clips; `Animator` and `Frame::draw_skinned`
-  work with any rig of up to 32 bones.
+  `MeshBuilder::bone`, and clips, as `creature.rs` does; `Animator` and
+  `Frame::draw_skinned` work with any rig of up to 32 bones, and
+  `Character` with any that has `idle`, `walk` and `run` clips.
 - **Game objects**: create meshes with `Renderer::create_mesh` and draw
   them with `Frame::draw_mesh(mesh, transform)`.

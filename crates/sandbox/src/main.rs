@@ -22,6 +22,7 @@ WORLD:
     --view <TILES>        View distance in tiles (default 400)
     --time <HOURS>        Starting time of day, 0-24 (default 10)
     --npcs <N>            Number of wandering villagers (default 24)
+    --animals <N>         Number of farm and wild animals (default 40)
     --start <X,Z>         Start at this tile instead of the main village
 
 WINDOW:
@@ -87,6 +88,7 @@ fn parse_args() -> Result<(Options, AppConfig), String> {
             "--view" => opts.view_distance = num::<f32>("--view", value("--view")?)?.clamp(64.0, 2048.0),
             "--time" => opts.start_hour = num("--time", value("--time")?)?,
             "--npcs" => opts.npcs = num("--npcs", value("--npcs")?)?,
+            "--animals" => opts.animals = num("--animals", value("--animals")?)?,
             "--width" => app.width = num("--width", value("--width")?)?,
             "--height" => app.height = num("--height", value("--height")?)?,
             "--no-vsync" => app.vsync = false,
