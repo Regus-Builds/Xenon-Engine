@@ -202,6 +202,12 @@ pub struct Aabb {
     pub max: Vec3,
 }
 
+impl Default for Aabb {
+    fn default() -> Self {
+        Aabb::EMPTY
+    }
+}
+
 impl Aabb {
     /// An inverted box that any point will expand.
     pub const EMPTY: Aabb = Aabb {

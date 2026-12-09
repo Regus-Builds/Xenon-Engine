@@ -24,13 +24,13 @@ pub mod mesher;
 pub mod nav;
 pub mod overview;
 pub mod props;
-pub mod terrain;
+// pub mod terrain;
 
 pub use biome::{Biome, Ground};
 pub use chunk::{ChunkData, Prop, Tile};
 pub use gen::WorldGen;
 pub use props::{PropKind, PropLibrary};
-pub use terrain::Terrain;
+// pub use terrain::Terrain;
 
 use crate::math::*;
 

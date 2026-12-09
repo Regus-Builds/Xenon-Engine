@@ -7,7 +7,7 @@
 use super::biome::{self, classify, Biome, Climate, Ground};
 use super::chunk::{flags, tile_height, ChunkData, Prop, Tile, HEIGHT_GRID, VERTEX_GRID};
 use super::overview::Overview;
-use super::props::{PropKind, PropLibrary};
+use super::props::PropLibrary;
 use super::{ChunkCoord, WorldConfig, CHUNK_SIZE};
 use crate::color::Color;
 use crate::math::*;
@@ -125,21 +125,22 @@ impl WorldGen {
         let r = (u * u * u * u + v * v * v * v).sqrt().sqrt();
         let b = (1.0 - r).max(0.0);
 
-        let (wx, wz) = warp2(self.seeds.warp, x, z, 1.0 / 800.0, 110.0, 2);
+        let (wx, wz) = warp2(self.seeds.warp, x, z, 1.0 / 700.0, 150.0, 3);
         let n = fbm2(
             self.seeds.continent,
             wx * self.continent_freq,
             wz * self.continent_freq,
-            4,
+            5,
             2.0,
-            0.5,
+            0.52,
         );
         // The bias guarantees open sea along the border (this is what makes
-        // the world finite) and dry land around the centre.
-        let bias = -1.0
-            + (1.0 + cfg.land_bias) * smoothstep(0.02, 0.24, b)
-            + 0.3 * smoothstep(0.3, 1.0, b);
-        let c = n * 0.55 + bias;
+        // the world finite) and dry land around the centre. In between, the
+        // noise decides, which is where bays, capes and islands come from.
+        let bias = -1.3
+            + (1.3 + cfg.land_bias) * smoothstep(0.0, 0.3, b)
+            + 0.45 * smoothstep(0.45, 1.0, b);
+        let c = n * 0.8 + bias;
 
         let detail = fbm2(self.seeds.detail, x / 34.0, z / 34.0, 3, 2.0, 0.5) * 0.9
             + simplex2(self.seeds.detail ^ 0x5f37, x / 9.0, z / 9.0) * 0.16;
@@ -385,7 +386,7 @@ impl WorldGen {
                     tile.flags |= flags::STEEP | flags::BLOCKED;
                 }
                 self.overview
-                    .apply_tile_feature(pt.feature, &mut tile, wtx, wtz, &self.seeds_tiles());
+                    .apply_tile_feature(pt.feature, &mut tile, wtx, wtz, self.seeds.tiles);
 
                 // Scenery.
                 let open = tile.flags & (flags::WATER | flags::ROAD | flags::SETTLEMENT) == 0
@@ -462,10 +463,6 @@ impl WorldGen {
             min_height: min_h,
             max_height: max_h,
         }
-    }
-
-    fn seeds_tiles(&self) -> u32 {
-        self.seeds.tiles
     }
 
     /// Decides which prop (if any) grows on a tile.
