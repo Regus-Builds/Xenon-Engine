@@ -31,6 +31,9 @@ pub struct Mover {
     tile: IVec2,
     path: VecDeque<IVec2>,
     current_speed: f32,
+    /// Counts the movement orders given, so that anything waiting for the
+    /// mover to stop can tell a fresh order from the old one finishing.
+    orders: u32,
 }
 
 fn tile_center(tile: IVec2) -> Vec2 {
@@ -50,6 +53,7 @@ impl Mover {
             tile,
             path: VecDeque::new(),
             current_speed: 0.0,
+            orders: 0,
         };
         m.teleport(tile, terrain);
         m
@@ -65,12 +69,14 @@ impl Mover {
         self.tile = tile;
         self.path.clear();
         self.current_speed = 0.0;
+        self.orders = self.orders.wrapping_add(1);
         self.position = terrain.tile_center(tile);
     }
 
     /// Follows the given tiles in order. Each must neighbour the previous.
     pub fn set_path(&mut self, steps: impl IntoIterator<Item = IVec2>) {
         self.path = steps.into_iter().collect();
+        self.orders = self.orders.wrapping_add(1);
     }
 
     /// Finds a path to `goal` and starts following it. Returns false (and
@@ -86,6 +92,7 @@ impl Mover {
         self.path.clear();
         self.path.extend(in_step);
         self.path.extend(path.steps);
+        self.orders = self.orders.wrapping_add(1);
         true
     }
 
@@ -93,6 +100,7 @@ impl Mover {
     /// movement, which plans a step at a time).
     pub fn queue_step(&mut self, tile: IVec2) {
         self.path.push_back(tile);
+        self.orders = self.orders.wrapping_add(1);
     }
 
     /// The tile the mover will be on once its queued path is finished.
@@ -142,6 +150,15 @@ impl Mover {
         let d = (target - self.position).xz();
         if d.length_squared() > 1e-8 {
             self.yaw = d.x.atan2(d.y);
+        }
+    }
+
+    /// Turns towards a world position at [`Mover::turn_speed`]. Walking
+    /// overrides this: a moving character faces the way it is going.
+    pub fn turn_toward(&mut self, target: Vec3, dt: f32) {
+        let d = (target - self.position).xz();
+        if d.length_squared() > 1e-8 {
+            self.yaw = approach_angle(self.yaw, d.x.atan2(d.y), self.turn_speed * dt);
         }
     }
 
@@ -203,7 +220,18 @@ pub struct Character {
     pub tint: [f32; 4],
     /// Body height, used to match stride length to speed.
     pub height: f32,
-    emote: bool,
+    emote: Emote,
+}
+
+/// Where a one-shot clip requested with [`Character::emote`] has got to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Emote {
+    None,
+    /// Asked for while the character was still finishing a step: it starts
+    /// when the character comes to rest, unless a new movement order (one
+    /// that changes `Mover::orders`) arrives first.
+    Waiting { clip: &'static str, orders: u32 },
+    Playing,
 }
 
 impl Character {
@@ -217,36 +245,72 @@ impl Character {
             mesh,
             tint: [1.0; 4],
             height,
-            emote: false,
+            emote: Emote::None,
         }
     }
 
-    /// Plays a one-shot clip (for example [`clip::WAVE`]) once the
-    /// character is standing still; walking interrupts it.
-    pub fn emote(&mut self, name: &str) {
-        if self.animator.play(name, 0.15) {
-            self.animator.restart();
-            self.emote = true;
+    /// Plays a one-shot clip (for example [`clip::WAVE`]). A character that
+    /// is still finishing a step (see [`Mover::stop`]) plays it on coming to
+    /// rest; being told to walk somewhere cancels it. Returns false for
+    /// clips the rig does not have.
+    pub fn emote(&mut self, name: &str) -> bool {
+        let rig = self.animator.rig();
+        let Some(clip) = rig.clip_index(name).map(|i| rig.clips[i].name) else {
+            return false;
+        };
+        if self.mover.is_moving() {
+            self.emote = Emote::Waiting {
+                clip,
+                orders: self.mover.orders,
+            };
+        } else {
+            self.start_emote(clip);
         }
+        true
+    }
+
+    /// True while an emote is playing or waiting to start.
+    pub fn is_emoting(&self) -> bool {
+        self.emote != Emote::None
+    }
+
+    fn start_emote(&mut self, clip: &'static str) {
+        self.animator.play(clip, 0.15);
+        self.animator.restart();
+        self.animator.speed = 1.0;
+        self.emote = Emote::Playing;
     }
 
     /// Advances movement and animation.
     pub fn update(&mut self, dt: f32, terrain: &Terrain) {
         self.mover.update(dt, terrain);
         let speed = self.mover.speed();
-        if self.mover.is_moving() || speed > 0.05 {
-            self.emote = false;
+        if let Emote::Waiting { clip, orders } = self.emote {
+            if orders != self.mover.orders {
+                self.emote = Emote::None;
+            } else if !self.mover.is_moving() {
+                self.start_emote(clip);
+            }
+        }
+        if self.emote == Emote::Playing && !self.mover.is_moving() {
+            // Stand and play it out.
+            if self.animator.is_finished() {
+                self.emote = Emote::None;
+                self.animator.play(clip::IDLE, 0.22);
+            }
+            self.animator.speed = 1.0;
+        } else if self.mover.is_moving() || speed > 0.05 {
+            if self.emote == Emote::Playing {
+                self.emote = Emote::None;
+            }
             // Switch gait on actual speed, and pace the cycle to the ground
             // covered so feet do not slide.
             let run = speed > (self.mover.walk_speed + self.mover.run_speed) * 0.5;
             let stride = if run { RUN_STRIDE } else { WALK_STRIDE } * self.height;
             self.animator.play(if run { clip::RUN } else { clip::WALK }, 0.18);
             self.animator.speed = (speed / stride).clamp(0.4, 3.0);
-        } else if !self.emote || self.animator.is_finished() {
-            self.emote = false;
-            self.animator.play(clip::IDLE, 0.22);
-            self.animator.speed = 1.0;
         } else {
+            self.animator.play(clip::IDLE, 0.22);
             self.animator.speed = 1.0;
         }
         self.animator.update(dt);

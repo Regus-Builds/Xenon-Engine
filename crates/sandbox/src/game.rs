@@ -360,10 +360,10 @@ impl Sandbox {
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 match (villager, ground) {
                     (Some((i, d)), g) if g.is_none_or(|g| d < g.distance) => {
-                        let me = self.player.mover.position;
                         let npc = &mut self.npcs[i];
+                        // The villager finishes the step under way, then
+                        // turns and waves (see `update_npcs`).
                         npc.character.mover.stop();
-                        npc.character.mover.face(me);
                         npc.character.emote(clip::WAVE);
                         npc.wait = 4.0;
                         self.player.mover.face(npc.character.mover.position);
@@ -425,7 +425,9 @@ impl Sandbox {
 
     fn update_npcs(&mut self, dt: f32) {
         let terrain = &self.terrain;
-        for npc in &mut self.npcs {
+        let player = self.player.mover.position;
+        let greeted = self.greeting.map(|(i, _)| i);
+        for (i, npc) in self.npcs.iter_mut().enumerate() {
             let c = &mut npc.character;
             // Villagers far outside the loaded world simply wait.
             let t = c.mover.tile();
@@ -446,6 +448,10 @@ impl Sandbox {
                 }
             }
             c.update(dt, terrain);
+            // Whoever is being greeted turns to the player once stopped.
+            if greeted == Some(i) && !c.mover.is_moving() {
+                c.mover.turn_toward(player, dt);
+            }
         }
     }
 
@@ -653,5 +659,261 @@ impl Game for Sandbox {
     fn shutdown(&mut self, engine: &mut Engine) {
         self.terrain.destroy(&mut engine.renderer);
         self.hud.destroy(&mut engine.renderer);
+    }
+}
+
+/// These drive the whole sandbox through the headless runner with
+/// synthetic input. They need a graphics adapter (a software one will do)
+/// and skip themselves when there is none.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xenon::app::{AppConfig, Headless};
+    use xenon::render::Gpu;
+
+    const DT: f32 = 1.0 / 30.0;
+
+    fn start() -> Option<Headless<Sandbox>> {
+        if let Err(e) = Gpu::headless() {
+            if std::env::var_os("XENON_REQUIRE_GPU").is_some() {
+                panic!("XENON_REQUIRE_GPU is set but no adapter is available: {e}");
+            }
+            eprintln!("SKIPPED: {e}");
+            return None;
+        }
+        let config = AppConfig {
+            width: 640,
+            height: 360,
+            ..Default::default()
+        };
+        let opts = Options {
+            seed: 1,
+            size_chunks: 64,
+            view_distance: 128.0,
+            npcs: 12,
+            headless: true,
+            ..Default::default()
+        };
+        let mut app = Headless::new(&config, |engine| Sandbox::new(engine, opts)).expect("start-up");
+        eprintln!("using {}", app.engine.renderer.gpu().adapter_summary());
+        app.game.autopilot = false;
+        app.update(DT);
+        Some(app)
+    }
+
+    /// Screen position of the middle of a tile.
+    fn tile_on_screen(app: &Headless<Sandbox>, tile: IVec2) -> Option<Vec2> {
+        let g = &app.game;
+        let camera = g.camera.camera(app.engine.renderer.aspect());
+        let screen = app.engine.screen_size();
+        let p = camera.world_to_screen(g.terrain.tile_center(tile), screen)?;
+        (p.x > 8.0 && p.y > 40.0 && p.x < screen.x - 8.0 && p.y < screen.y - 8.0).then_some(p)
+    }
+
+    #[test]
+    fn the_player_starts_in_a_village_on_walkable_ground() {
+        let Some(app) = start() else { return };
+        let g = &app.game;
+        let tile = g.player.mover.tile();
+        assert!(g.terrain.is_walkable(tile.x, tile.y));
+        let village = &g.gen.overview().settlements()[0];
+        assert!((tile - village.center).abs().max_element() < 12, "spawned at {tile}, village at {}", village.center);
+        assert_eq!(g.npcs.len(), 12);
+        assert!(g.status_line(&app.engine).contains("tile"));
+    }
+
+    #[test]
+    fn clicking_the_ground_walks_the_player_there() {
+        let Some(mut app) = start() else { return };
+        let from = app.game.player.mover.tile();
+        // Find a reachable tile a few steps away that is on screen and whose
+        // click really lands on it (nothing in front of it).
+        let opts = PathOptions::default();
+        let mut choice = None;
+        'search: for r in 3..9i32 {
+            for (dx, dz) in [(r, 0), (0, r), (-r, 0), (0, -r), (r, r), (-r, r), (r, -r), (-r, -r)] {
+                let tile = from + ivec2(dx, dz);
+                let g = &app.game;
+                let reachable = g.terrain.is_walkable(tile.x, tile.y)
+                    && g.terrain.find_path(from, tile, &opts).is_some_and(|p| p.reaches_goal);
+                let Some(p) = tile_on_screen(&app, tile).filter(|_| reachable) else { continue };
+                if Hud::minimap_rect(app.engine.screen_size(), 1.0).contains(p) {
+                    continue;
+                }
+                let camera = g.camera.camera(app.engine.renderer.aspect());
+                let ray = camera.screen_ray(p, app.engine.screen_size());
+                let lands = g.terrain.raycast(&ray, 900.0).is_some_and(|h| h.tile == tile);
+                let npc_in_the_way = g.npcs.iter().any(|n| n.character.pick(&ray).is_some());
+                if lands && !npc_in_the_way {
+                    choice = Some((tile, p));
+                    break 'search;
+                }
+            }
+        }
+        let (tile, pixel) = choice.expect("some nearby tile can be clicked");
+
+        app.engine.input.inject_click(MouseButton::Left, pixel);
+        app.update(DT);
+        assert_eq!(app.game.player.mover.destination(), Some(tile), "the click should set the destination");
+        assert_eq!(app.game.marker.map(|m| m.0), Some(tile), "and show a marker there");
+        app.run(4, DT);
+        assert_eq!(app.game.player.animator.current(), clip::WALK);
+
+        app.run(30 * 12, DT);
+        assert_eq!(app.game.player.mover.tile(), tile, "the player should have arrived");
+        assert!(!app.game.player.mover.is_moving());
+        assert!(app.game.marker.is_none(), "the marker clears on arrival");
+    }
+
+    #[test]
+    fn keyboard_walks_and_stops() {
+        let Some(mut app) = start() else { return };
+        let from = app.game.player.mover.position;
+        // Try each direction until one is not blocked by a house.
+        let mut moved = 0.0;
+        for key in [KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyS, KeyCode::KeyA] {
+            app.engine.input.inject_key(key, true);
+            app.run(45, DT);
+            app.engine.input.inject_key(key, false);
+            moved = app.game.player.mover.position.distance(from);
+            if moved > 1.5 {
+                break;
+            }
+        }
+        assert!(moved > 1.5, "holding a movement key moved the player only {moved} tiles");
+        // Letting go stops within a couple of tiles.
+        app.run(60, DT);
+        assert!(!app.game.player.mover.is_moving());
+        let rest = app.game.player.mover.position;
+        app.run(30, DT);
+        assert_eq!(app.game.player.mover.position, rest);
+        assert_eq!(app.game.player.animator.current(), clip::IDLE);
+    }
+
+    #[test]
+    fn minimap_clicks_set_a_destination() {
+        let Some(mut app) = start() else { return };
+        let screen = app.engine.screen_size();
+        let rect = Hud::minimap_rect(screen, 1.0);
+        let from = app.game.player.mover.tile();
+        // Probe points around the middle of the minimap until one is
+        // somewhere the player can go.
+        let mut walked = false;
+        for (dx, dz) in [(10.0, 6.0), (-12.0, 8.0), (8.0, -14.0), (-10.0, -10.0), (16.0, 0.0), (0.0, 16.0)] {
+            let p = vec2(rect.x + rect.w * 0.5 + dx, rect.y + rect.h * 0.5 + dz);
+            app.engine.input.inject_click(MouseButton::Left, p);
+            app.update(DT);
+            if let Some(dest) = app.game.player.mover.destination() {
+                assert_ne!(dest, from);
+                // Minimap texels are two pixels: the destination lies in
+                // the direction clicked.
+                let want = vec2(dx, dz) / 2.0;
+                let got = (dest - from).as_vec2();
+                assert!(got.distance(want) < 6.0, "clicked {want} tiles away, heading {got}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked, "no minimap click produced a route");
+    }
+
+    #[test]
+    fn overlays_toggle_and_escape_closes_the_map_before_quitting() {
+        let Some(mut app) = start() else { return };
+        let press = |app: &mut Headless<Sandbox>, key| {
+            app.engine.input.inject_key(key, true);
+            app.update(DT);
+            app.engine.input.inject_key(key, false);
+            app.update(DT);
+        };
+        press(&mut app, KeyCode::KeyM);
+        press(&mut app, KeyCode::F1);
+        press(&mut app, KeyCode::F3);
+        assert!(app.game.show_map && app.game.show_help && app.game.show_debug);
+        // Everything on at once still renders.
+        let pixels = app.render();
+        assert_eq!(pixels.len(), 640 * 360 * 4);
+
+        press(&mut app, KeyCode::Escape);
+        assert!(!app.game.show_map, "the first Escape closes the map");
+        assert!(!app.engine.quit_requested());
+        press(&mut app, KeyCode::Escape);
+        assert!(app.engine.quit_requested(), "the second Escape quits");
+    }
+
+    #[test]
+    fn the_clock_runs_and_can_be_changed() {
+        let Some(mut app) = start() else { return };
+        let before = app.game.clock;
+        app.run(30, DT);
+        assert!(app.game.clock > before, "time passes");
+        app.engine.input.inject_key(KeyCode::BracketRight, true);
+        app.update(DT);
+        assert!((app.game.clock - before - 1.0).abs() < 0.1, "] adds an hour");
+        app.engine.input.inject_key(KeyCode::KeyP, true);
+        app.update(DT);
+        let paused = app.game.clock;
+        app.run(30, DT);
+        assert_eq!(app.game.clock, paused, "P pauses the clock");
+        // Night renders too.
+        app.game.clock = 1.0;
+        let night = app.render();
+        app.game.clock = 13.0;
+        let day = app.render();
+        let brightness = |px: &[u8]| px.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
+        assert!(brightness(&day) > brightness(&night) * 2, "noon should be much brighter than 1am");
+    }
+
+    #[test]
+    fn villagers_wander_and_can_be_greeted() {
+        let Some(mut app) = start() else { return };
+        let starts: Vec<IVec2> = app.game.npcs.iter().map(|n| n.character.mover.tile()).collect();
+        app.run(30 * 25, DT);
+        let moved = app
+            .game
+            .npcs
+            .iter()
+            .zip(&starts)
+            .filter(|(n, s)| n.character.mover.tile() != **s)
+            .count();
+        assert!(moved >= 3, "only {moved} of {} villagers went anywhere in 25 seconds", starts.len());
+        for n in &app.game.npcs {
+            let t = n.character.mover.tile();
+            assert!((t - n.home).abs().max_element() <= 12, "{} strayed from home", n.name);
+        }
+
+        // Click the first villager that is on screen and unobstructed.
+        let screen = app.engine.screen_size();
+        let camera = app.game.camera.camera(app.engine.renderer.aspect());
+        let target = app.game.npcs.iter().enumerate().find_map(|(i, n)| {
+            let chest = n.character.mover.position + Vec3::Y * 1.0;
+            let p = camera.world_to_screen(chest, screen)?;
+            let visible = p.x > 10.0 && p.y > 40.0 && p.x < screen.x - 10.0 && p.y < screen.y - 10.0;
+            let ray = camera.screen_ray(p, screen);
+            let d = n.character.pick(&ray)?;
+            let clear = app.game.terrain.raycast(&ray, 900.0).is_none_or(|h| h.distance > d);
+            let first = !app.game.npcs.iter().enumerate().any(|(j, o)| j != i && o.character.pick(&ray).is_some_and(|od| od < d));
+            (visible && clear && first && !Hud::minimap_rect(screen, 1.0).contains(p)).then_some((i, p))
+        });
+        let Some((i, p)) = target else {
+            eprintln!("no villager in view to greet; skipping that part");
+            return;
+        };
+        app.engine.input.inject_click(MouseButton::Left, p);
+        app.update(DT);
+        assert_eq!(app.game.greeting.map(|g| g.0), Some(i));
+        assert!(app.game.npcs[i].character.is_emoting());
+        // A villager caught mid-stride finishes the step, then turns to the
+        // player and waves.
+        app.run(30, DT);
+        let npc = &app.game.npcs[i].character;
+        assert!(!npc.mover.is_moving());
+        assert_eq!(npc.animator.current(), clip::WAVE);
+        let to_player = (app.game.player.mover.position - npc.mover.position).xz().normalize_or_zero();
+        let facing = vec2(npc.mover.yaw.sin(), npc.mover.yaw.cos());
+        assert!(facing.dot(to_player) > 0.9, "the villager should face the player");
+        app.run(30 * 5, DT);
+        assert!(app.game.greeting.is_none(), "the greeting fades");
+        assert!(!app.game.npcs[i].character.is_emoting());
     }
 }

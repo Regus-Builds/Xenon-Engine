@@ -27,6 +27,7 @@ writing that is:
 | `xenon` unit tests | 87 | no |
 | `tests/world_features.rs` | 5 | no |
 | `tests/gpu_smoke.rs` | 6 | yes (see below) |
+| `sandbox` end-to-end tests | 7 | yes (see below) |
 | doc tests | 2 | no |
 
 The GPU smoke tests render off-screen and check the pixels: pipelines
@@ -34,13 +35,20 @@ build, a mesh appears over the sky, the ocean renders, a skinned character
 renders and animates, terrain streams and answers queries, and a headless
 game walks a character to a goal.
 
-If no graphics adapter can be found those six tests print `SKIPPED` and
-pass, so that the suite stays usable on bare machines. To make sure they
-really ran on your GPU, turn a missing adapter into a failure and show
+The sandbox tests start the whole demo without a window and play it with
+synthetic mouse and keyboard input: the player spawns in a village, a click
+on the ground walks there, WASD walks and stops, a minimap click sets a
+route, the overlays toggle and Escape closes the map before quitting, the
+clock runs and can be changed (and noon is brighter than night), and
+villagers wander and wave back when clicked.
+
+If no graphics adapter can be found those thirteen tests print `SKIPPED`
+and pass, so that the suite stays usable on bare machines. To make sure
+they really ran on your GPU, turn a missing adapter into a failure and show
 their output:
 
 ```sh
-XENON_REQUIRE_GPU=1 cargo test -p xenon --test gpu_smoke -- --nocapture
+XENON_REQUIRE_GPU=1 cargo test --workspace -- --nocapture
 ```
 
 Each test prints the adapter it used, e.g. `using NVIDIA GeForce RTX 3070
